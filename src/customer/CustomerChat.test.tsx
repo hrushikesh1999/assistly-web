@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -19,6 +20,7 @@ import type {
   AppointmentResult,
 } from "./types";
 import type { Message } from "../types";
+import { assistantId, finishedStream, sse } from "./chatStream.fixture";
 
 const cid = "11111111-1111-4111-8111-111111111111";
 const aid = "22222222-2222-4222-8222-222222222222";
@@ -61,6 +63,13 @@ const result: AppointmentResult = {
 function response(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), { status });
 }
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
 function savedSession() {
   storeCustomerSession({
     conversation_id: cid,
@@ -86,17 +95,29 @@ function server(initial?: ActionView) {
     snapshotBusy: false,
     loseConfirmation: false,
     finishConfirm: null as null | (() => Promise<void>),
+    finishCreate: null as null | (() => Promise<void>),
+    create: null as null | (() => Response),
+    finishMessage: null as null | (() => Promise<void>),
+    finishHistory: null as null | (() => Promise<void>),
+    reply: "Hello from your assistant.",
+    stream: null as null | ((body: BodyInit | null | undefined) => Response),
   };
   const fetcher = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path === "/chat/config") return response(config);
-      if (path === "/chat/conversations")
-        return response({ conversation_id: cid, token: "customer-only" }, 201);
+      if (path === "/chat/conversations") {
+        if (state.finishCreate) await state.finishCreate();
+        return (
+          state.create?.() ??
+          response({ conversation_id: cid, token: "customer-only" }, 201)
+        );
+      }
       if (state.invalid)
         return response({ detail: "Conversation not found" }, 404);
-      if (path.endsWith("/messages") && options?.method !== "POST")
+      if (path.endsWith("/messages") && options?.method !== "POST") {
+        if (state.finishHistory) await state.finishHistory();
         return response(
           state.messages.filter(
             (m) =>
@@ -104,20 +125,30 @@ function server(initial?: ActionView) {
               Number(new URL(String(url)).searchParams.get("after") || 0),
           ),
         );
+      }
       if (path === `/chat/conversations/${cid}`)
         return state.snapshotBusy
           ? response({ detail: "Conversation is busy" }, 409)
           : response(state.snapshot);
-      if (path === "/chat/messages") {
+      if (path === "/chat/messages/stream") {
         state.sends.push(String(options?.body));
+        if (state.finishMessage) await state.finishMessage();
         if (state.busyMessage) {
           state.busyMessage = false;
-          return response({ detail: "Conversation is busy; retry with the same request ID" }, 409);
+          return sse(options?.body, (emit) =>
+            emit("error", {
+              message_id: null,
+              code: "busy",
+              message: "The conversation is busy. Please retry.",
+              retryable: true,
+            }),
+          );
         }
         if (state.failMessage) {
           state.failMessage = false;
           throw new Error("connection lost");
         }
+        if (state.stream) return state.stream(options?.body);
         const body = JSON.parse(String(options?.body));
         state.messages.push({
           sequence: state.messages.length + 1,
@@ -128,19 +159,19 @@ function server(initial?: ActionView) {
           state.messages.push({
             sequence: state.messages.length + 1,
             role: "ai",
-            content: "Hello from your assistant.",
+            content: state.reply,
           });
-        return response({
-          reply: state.snapshot.handoff_active
-            ? null
-            : "Hello from your assistant.",
+        return finishedStream(options?.body, {
+          reply: state.snapshot.handoff_active ? null : state.reply,
           handoff_active: state.snapshot.handoff_active,
           pending_actions: state.snapshot.pending_actions,
         });
       }
       if (path.endsWith("/confirm")) {
         state.confirmations++;
-        state.confirmationBody = options?.body ? JSON.parse(String(options.body)) : undefined;
+        state.confirmationBody = options?.body
+          ? JSON.parse(String(options.body))
+          : undefined;
         if (state.finishConfirm) await state.finishConfirm();
         state.snapshot = {
           ...state.snapshot,
@@ -179,6 +210,12 @@ function mount(route = false) {
 }
 beforeEach(() => {
   sessionStorage.clear();
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
   Element.prototype.scrollTo = vi.fn();
   window.matchMedia = vi.fn().mockReturnValue({ matches: false });
   HTMLDialogElement.prototype.showModal = function () {
@@ -190,10 +227,252 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete window.turnstile;
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("public customer chat", () => {
+  function installWidget() {
+    vi.stubEnv("VITE_TURNSTILE_ENABLED", "true");
+    vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "public-test-site-key");
+    vi.stubEnv("VITE_TURNSTILE_ACTION", "chat_test");
+    const render = vi
+      .fn<NonNullable<Window["turnstile"]>["render"]>()
+      .mockReturnValue("widget-id");
+    window.turnstile = { render, remove: vi.fn() };
+    return render;
+  }
+
+  it("keeps new chats disabled in production when verification is unconfigured", async () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_TURNSTILE_ENABLED", undefined);
+    vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "");
+    const { fetcher } = server();
+    mount();
+    await screen.findByText("Chat verification is temporarily unavailable.");
+    const input = screen.getByRole("textbox", { name: "Your message" });
+    fireEvent.change(input, { target: { value: "Hello" } });
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Send message" })
+        .disabled,
+    ).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      fetcher.mock.calls.some(([, options]) => options?.method === "POST"),
+    ).toBe(false);
+  });
+
+  it("opens and streams a chat without Turnstile when explicitly disabled", async () => {
+    const widget = installWidget();
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_TURNSTILE_ENABLED", "false");
+    const { fetcher } = server();
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+      target: { value: "Hello" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Hello from your assistant.");
+    expect(widget).not.toHaveBeenCalled();
+    const create = fetcher.mock.calls.find(([url]) =>
+      String(url).endsWith("/chat/conversations"),
+    );
+    expect(JSON.parse(String(create?.[1]?.body))).toEqual({});
+  });
+
+  it("waits for Turnstile, refreshes expired challenges and reuses the issued visitor token", async () => {
+    const widget = installWidget();
+    const { state, fetcher } = server();
+    state.create = () =>
+      response(
+        {
+          conversation_id: cid,
+          token: "customer-only",
+          visitor_token: "issued-visitor",
+        },
+        201,
+      );
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    const input = screen.getByRole("textbox", { name: "Your message" });
+    const sendButton = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
+    fireEvent.change(input, { target: { value: "Hello" } });
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      fetcher.mock.calls.some(([, options]) => options?.method === "POST"),
+    ).toBe(false);
+    await waitFor(() => expect(widget).toHaveBeenCalledTimes(1));
+    const options = widget.mock.calls[0][1];
+    expect(options.action).toBe("chat_test");
+    act(() => options.callback("expired-token"));
+    expect(sendButton().disabled).toBe(false);
+    act(() => options["expired-callback"]());
+    expect(sendButton().disabled).toBe(true);
+    act(() => options.callback("fresh-turnstile"));
+    fireEvent.click(sendButton());
+    await screen.findByText("Hello from your assistant.");
+    const creations = () =>
+      fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/chat/conversations"))
+        .map(([, params]) => JSON.parse(String(params?.body)));
+    expect(creations()).toEqual([{ turnstile_token: "fresh-turnstile" }]);
+    expect(window.localStorage.getItem("assistly.chatVisitor.v1")).toBe(
+      "issued-visitor",
+    );
+    const newChat = screen.getByRole<HTMLButtonElement>("button", {
+      name: "New chat",
+    });
+    await waitFor(() => expect(newChat.disabled).toBe(false));
+    fireEvent.click(newChat);
+    fireEvent.click(screen.getByRole("button", { name: "Start new chat" }));
+    fireEvent.change(input, { target: { value: "Another question" } });
+    fireEvent.click(sendButton());
+    await waitFor(() =>
+      expect(creations()).toEqual([
+        { turnstile_token: "fresh-turnstile" },
+        { visitor_token: "issued-visitor" },
+      ]),
+    );
+    expect(widget).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a rejected visitor session while preserving the question", async () => {
+    const widget = installWidget();
+    window.localStorage.setItem("assistly.chatVisitor.v1", "expired-visitor");
+    const { state, fetcher } = server();
+    state.create = vi
+      .fn()
+      .mockReturnValueOnce(
+        response(
+          { code: "verification_required", detail: "Verify", retryable: false },
+          403,
+        ),
+      )
+      .mockImplementation(() =>
+        response(
+          {
+            conversation_id: cid,
+            token: "customer-only",
+            visitor_token: "renewed-visitor",
+          },
+          201,
+        ),
+      );
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+      target: { value: "My original question" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    const retry = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Retry message",
+    });
+    expect(retry.disabled).toBe(true);
+    expect(state.sends).toHaveLength(0);
+    await waitFor(() => expect(widget).toHaveBeenCalledTimes(1));
+    act(() => widget.mock.calls[0][1]["error-callback"]());
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Try verification again" }),
+    );
+    await waitFor(() => expect(widget).toHaveBeenCalledTimes(2));
+    act(() => widget.mock.calls[1][1].callback("replacement-turnstile"));
+    fireEvent.click(retry);
+    await screen.findByText("Hello from your assistant.");
+    expect(JSON.parse(state.sends[0]).message).toBe("My original question");
+    expect(
+      fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/chat/conversations"))
+        .map(([, params]) => JSON.parse(String(params?.body))),
+    ).toEqual([
+      { visitor_token: "expired-visitor" },
+      { turnstile_token: "replacement-turnstile" },
+    ]);
+  });
+  it.each([
+    ["rate_limited", "sending requests too quickly"],
+    ["visitor_quota", "reached your daily message limit"],
+    ["ip_quota", "network has reached its daily message limit"],
+    ["budget_exhausted", "assistant has reached its usage limit"],
+  ])(
+    "handles %s and disables retries during the server cooldown",
+    async (code, message) => {
+      savedSession();
+      const { state } = server();
+      state.stream = (body) =>
+        code === "rate_limited"
+          ? new Response(
+              JSON.stringify({
+                code,
+                detail: "internal detail",
+                retryable: true,
+              }),
+              {
+                status: 429,
+                headers: { "Retry-After": "60" },
+              },
+            )
+          : sse(body, (emit) =>
+              emit("error", {
+                message_id: null,
+                code,
+                message: "internal detail",
+                retryable: true,
+                retry_after: 60,
+              }),
+            );
+      mount();
+      const input = await screen.findByRole("textbox", {
+        name: "Your message",
+      });
+      await waitFor(() =>
+        expect((input as HTMLTextAreaElement).disabled).toBe(false),
+      );
+      fireEvent.change(input, { target: { value: "Hello" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(message);
+      expect(alert.textContent).toContain("Try again at");
+      const retry = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Retry message",
+      });
+      expect(retry.disabled).toBe(true);
+      fireEvent.click(retry);
+      expect(state.sends).toHaveLength(1);
+    },
+  );
+
+  it("enforces the configured length and restores a rejected message for editing", async () => {
+    vi.stubEnv("VITE_CHAT_MAX_MESSAGE_CHARS", "4");
+    const { state } = server();
+    state.stream = () =>
+      response(
+        {
+          code: "invalid_request",
+          detail: "internal detail",
+          retryable: false,
+        },
+        422,
+      );
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Your message",
+    });
+    fireEvent.change(input, { target: { value: "😀😀😀😀😀" } });
+    expect(input.value).toBe("😀😀😀😀");
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Check the details",
+    );
+    expect(input.value).toBe("😀😀😀😀");
+    expect(JSON.parse(state.sends[0]).message).toBe("😀😀😀😀");
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+  });
   it("loads /chat without login and never reads or sends admin credentials", async () => {
     sessionStorage.setItem("assistly.admin", "private-admin");
     const read = vi.spyOn(Storage.prototype, "getItem");
@@ -215,6 +494,92 @@ describe("public customer chat", () => {
       ),
     ).toBe(true);
   });
+  it("shows the first message immediately and keeps the next draft editable during a reply", async () => {
+    const { state } = server();
+    const creation = deferred();
+    const reply = deferred();
+    state.finishCreate = () => creation.promise;
+    state.finishMessage = () => reply.promise;
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Your message",
+    });
+    const transcript = within(screen.getByRole("log"));
+    fireEvent.change(input, { target: { value: "First question" } });
+    expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(
+      true,
+    );
+    expect(transcript.queryByText("First question")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(transcript.getByText("First question")).toBeDefined();
+    expect(state.sends).toHaveLength(0);
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "Next question" } });
+    await act(async () => creation.resolve());
+    await screen.findByText("Thinking");
+    expect(
+      screen.getByRole("button", { name: "Stop generating" }),
+    ).toBeDefined();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(state.sends).toHaveLength(1));
+    await act(async () => reply.resolve());
+    await screen.findByText("Hello from your assistant.");
+    expect(transcript.getAllByText("First question")).toHaveLength(1);
+    expect(screen.queryByText("Thinking")).toBeNull();
+    expect(input.value).toBe("Next question");
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Send message" })
+          .disabled,
+      ).toBe(false),
+    );
+  });
+  it.each(["The new answer.", "The previous answer."])(
+    "shows the send response immediately and reconciles it once when history catches up (%s)",
+    async (reply) => {
+      savedSession();
+      const { state } = server();
+      state.messages = [
+        { sequence: 1, role: "human", content: "Earlier question" },
+        { sequence: 2, role: "ai", content: "The previous answer." },
+      ];
+      state.reply = reply;
+      const { client } = mount();
+      await screen.findByText("The previous answer.");
+      const history = deferred();
+      state.finishHistory = () => history.promise;
+      fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+        target: { value: "Next question" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      const transcript = screen.getByRole("log");
+      const messageTexts = () =>
+        Array.from(
+          transcript.querySelectorAll(".message-text, .message-markdown"),
+          (node) => node.textContent,
+        );
+      const expected = [
+        "Earlier question",
+        "The previous answer.",
+        "Next question",
+        reply,
+      ];
+      await waitFor(() => expect(messageTexts()).toEqual(expected));
+      expect(
+        client.getQueryData<Message[]>(["public-chat", "history", cid]),
+      ).toHaveLength(2);
+      expect(screen.queryByText("Thinking")).toBeNull();
+      state.finishHistory = null;
+      await act(async () => history.resolve());
+      await waitFor(() =>
+        expect(
+          client.getQueryData<Message[]>(["public-chat", "history", cid]),
+        ).toHaveLength(4),
+      );
+      expect(messageTexts()).toEqual(expected);
+    },
+  );
   it("starts with the first message and reuses the original request on retry", async () => {
     sessionStorage.setItem("assistly.admin", "must-never-be-sent");
     const { state, fetcher } = server();
@@ -233,7 +598,7 @@ describe("public customer chat", () => {
     expect(state.sends[0]).toBe(state.sends[1]);
     expect(
       fetcher.mock.calls
-        .filter(([url]) => String(url).endsWith("/chat/messages"))
+        .filter(([url]) => String(url).endsWith("/chat/messages/stream"))
         .every(
           ([, options]) =>
             new Headers(options?.headers).get("Authorization") ===
@@ -245,13 +610,184 @@ describe("public customer chat", () => {
     const { state } = server();
     state.busyMessage = true;
     mount();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Your message" }), {
-      target: { value: "Can you help me?" },
-    });
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "Your message" }),
+      {
+        target: { value: "Can you help me?" },
+      },
+    );
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await screen.findByText("Hello from your assistant.");
     expect(state.sends).toEqual([state.sends[0], state.sends[0]]);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("streams a mixed answer, replaces provisional text, and waits for explicit booking confirmation", async () => {
+    const { state } = server();
+    const information = deferred();
+    const availability = deferred();
+    const preparation = deferred();
+    const text = deferred();
+    const complete = deferred();
+    const knownReply =
+      "The policy is **24 hours**. Please review the appointment.";
+    state.stream = (body) =>
+      sse(body, async (emit) => {
+        emit("message_accepted", { replayed: false });
+        emit("text_delta", { delta: "One moment." });
+        await information.promise;
+        emit("status", {
+          stage: "finding_information",
+          message: "search_knowledge",
+          replace_text: true,
+        });
+        await availability.promise;
+        emit("status", {
+          stage: "checking_availability",
+          message: "Checking availability...",
+        });
+        await preparation.promise;
+        emit("status", {
+          stage: "preparing_appointment",
+          message: "Preparing your appointment...",
+        });
+        await text.promise;
+        emit("text_delta", { delta: "The policy is **" });
+        emit("text_delta", { delta: "24 hours**." });
+        await complete.promise;
+        state.messages = [
+          {
+            sequence: 1,
+            role: "human",
+            content: "Can I book, and what is the policy?",
+          },
+          { sequence: 2, role: "ai", content: knownReply },
+        ];
+        state.snapshot.actions = [proposal];
+        state.snapshot.pending_actions = [proposal];
+        emit("message_complete", {
+          assistant_message_id: assistantId,
+          response: {
+            reply: knownReply,
+            handoff_active: false,
+            pending_actions: [proposal],
+          },
+        });
+      });
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+      target: { value: "Can I book, and what is the policy?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("One moment.");
+    expect(screen.getByText("Sent")).toBeDefined();
+    await act(async () => information.resolve());
+    await screen.findByText("Finding information");
+    expect(screen.queryByText("One moment.")).toBeNull();
+    expect(screen.queryByText("search_knowledge")).toBeNull();
+    await act(async () => availability.resolve());
+    await screen.findByText("Checking availability");
+    expect(screen.queryByText("Finding information")).toBeNull();
+    await act(async () => preparation.resolve());
+    await screen.findByText("Preparing your appointment");
+    await act(async () => text.resolve());
+    expect((await screen.findByText("24 hours")).tagName).toBe("STRONG");
+    expect(screen.queryByText("Preparing your appointment")).toBeNull();
+    expect(
+      screen.queryByText("Please review the appointment.", { exact: false }),
+    ).toBeNull();
+    await act(async () => complete.resolve());
+    await screen.findByText("Please review the appointment.", { exact: false });
+    expect(screen.getAllByText("24 hours")).toHaveLength(1);
+    const confirm = await screen.findByRole("button", {
+      name: "Confirm booking",
+    });
+    expect(state.confirmations).toBe(0);
+    fireEvent.change(screen.getByRole("textbox", { name: "Patient name" }), {
+      target: { value: "Demo Customer" },
+    });
+    await waitFor(() =>
+      expect((confirm as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(confirm);
+    await waitFor(() => expect(state.confirmations).toBe(1));
+  });
+  it.each(["stop", "network error"] as const)(
+    "keeps a partial response after %s and retries with the same request",
+    async (failure) => {
+      const { state, fetcher } = server();
+      const interrupt = deferred();
+      state.stream = (body) =>
+        sse(body, async (emit) => {
+          emit("message_accepted", { replayed: false });
+          emit("text_delta", { delta: "Partial answer" });
+          await interrupt.promise;
+          throw new Error("Connection lost");
+        });
+      mount();
+      await screen.findByRole("heading", {
+        name: "How can we help you today?",
+      });
+      fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+        target: { value: "Please tell me more" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      await screen.findByText("Partial answer");
+      if (failure === "stop")
+        fireEvent.click(
+          screen.getByRole("button", { name: "Stop generating" }),
+        );
+      await act(async () => interrupt.resolve());
+      const retry = await screen.findByRole("button", {
+        name: "Retry message",
+      });
+      expect(screen.getByText("Partial answer")).toBeDefined();
+      expect(
+        screen.getByText(
+          failure === "stop" ? "Reply stopped" : "Incomplete reply",
+        ),
+      ).toBeDefined();
+      expect(
+        fetcher.mock.calls.find(([url]) =>
+          String(url).endsWith("/chat/messages/stream"),
+        )?.[1]?.signal?.aborted,
+      ).toBe(failure === "stop");
+      state.stream = null;
+      fireEvent.click(retry);
+      await screen.findByText("Hello from your assistant.");
+      expect(state.sends).toEqual([state.sends[0], state.sends[0]]);
+      expect(screen.getAllByText("Please tell me more")).toHaveLength(1);
+      expect(screen.queryByText("Partial answer")).toBeNull();
+    },
+  );
+  it("aborts the old stream when starting a new chat", async () => {
+    const { state, fetcher } = server();
+    const old = deferred();
+    state.stream = (body) =>
+      sse(body, async (emit) => {
+        emit("message_accepted", { replayed: false });
+        emit("text_delta", { delta: "Old conversation" });
+        await old.promise;
+        emit("text_delta", { delta: " late text" });
+      });
+    mount();
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+      target: { value: "Old question" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Old conversation");
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start new chat" }));
+    await screen.findByRole("heading", { name: "How can we help you today?" });
+    expect(
+      fetcher.mock.calls.find(([url]) =>
+        String(url).endsWith("/chat/messages/stream"),
+      )?.[1]?.signal?.aborted,
+    ).toBe(true);
+    await act(async () => old.resolve());
+    expect(screen.queryByText(/old conversation/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
   });
   it("restores private history and readable proposals, confirms only on click and prevents double clicks", async () => {
     savedSession();
@@ -288,9 +824,12 @@ describe("public customer chat", () => {
     const { state } = server(proposal);
     state.loseConfirmation = true;
     mount();
-    fireEvent.change(await screen.findByRole("textbox", { name: "Patient name" }), {
-      target: { value: "Maya Demo" },
-    });
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "Patient name" }),
+      {
+        target: { value: "Maya Demo" },
+      },
+    );
     fireEvent.click(
       await screen.findByRole("button", { name: "Confirm booking" }),
     );

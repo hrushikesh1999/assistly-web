@@ -1,30 +1,32 @@
 import { json, request } from "../transport";
 import type { Message } from "../types";
-import type { ChatConfig, ConversationSnapshot, CustomerReply } from "./types";
+import type { ChatConfig, ConversationSnapshot } from "./types";
 import type { CustomerSession } from "./session";
 import { readMessagePages } from "../history";
 
 // This module intentionally has no access to admin authentication or storage.
 export const customerApi = {
   config: () => request<ChatConfig>("/chat/config"),
-  create: () =>
-    request<{ conversation_id: string; token: string }>(
+  create: (
+    body: {
+      name?: string | null;
+      contact?: string | null;
+      visitor_token?: string;
+      turnstile_token?: string;
+    },
+    signal?: AbortSignal,
+  ) =>
+    request<{ conversation_id: string; token: string; visitor_token: string }>(
       "/chat/conversations",
-      json("POST", {}),
+      {
+        ...json("POST", body),
+        signal,
+      },
     ),
   snapshot: (session: CustomerSession) =>
     request<ConversationSnapshot>(
       `/chat/conversations/${session.conversation_id}`,
       {},
-      session.token,
-    ),
-  send: (
-    session: CustomerSession,
-    pending: NonNullable<CustomerSession["pendingMessage"]>,
-  ) =>
-    request<CustomerReply>(
-      "/chat/messages",
-      json("POST", { conversation_id: session.conversation_id, ...pending }),
       session.token,
     ),
   confirm: (session: CustomerSession, actionId: string, patientName?: string) =>
@@ -38,7 +40,7 @@ export const customerApi = {
       (cursor) =>
         request<Message[]>(
           `/chat/conversations/${session.conversation_id}/messages?after=${cursor}`,
-          {},
+          { cache: "no-store" },
           session.token,
         ),
       after,

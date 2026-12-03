@@ -1,8 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../transport";
 import type { Message } from "../types";
 import { customerApi } from "./api";
+import { streamChatMessage } from "./chatStream";
+import {
+  canEditRejectedMessage,
+  chatError,
+  chatMessageLimit,
+  expiredChat,
+  messageLength,
+  rejectedBeforeConfirmation,
+  useChatAccess,
+} from "./chatAccess";
+import { useChatReplies } from "./useChatReplies";
+import { useChatStream } from "./useChatStream";
 import {
   loadCustomerSession,
   storeCustomerSession,
@@ -32,6 +44,11 @@ export function useCustomerChat() {
   const [error, setError] = useState<unknown>();
   const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState("");
+  const [optimistic, setOptimistic] =
+    useState<CustomerSession["pendingMessage"]>();
+  const stream = useChatStream();
+  const access = useChatAccess();
+  const maxLength = chatMessageLimit();
   const config = useQuery({
     queryKey: ["public-chat", "config"],
     queryFn: customerApi.config,
@@ -47,29 +64,40 @@ export function useCustomerChat() {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
-  const historyKey = ["public-chat", "history", session?.conversation_id];
+  const readHistory = (current: CustomerSession) => {
+    const historyKey = ["public-chat", "history", current.conversation_id];
+    return {
+      queryKey: historyKey,
+      queryFn: async () => {
+        const previous = cache.getQueryData<Message[]>(historyKey) || [];
+        const next = await customerApi.history(
+          current,
+          previous.at(-1)?.sequence || 0,
+        );
+        return [
+          ...previous,
+          ...next.filter(
+            (row) =>
+              !previous.some((existing) => existing.sequence === row.sequence),
+          ),
+        ];
+      },
+    };
+  };
   const history = useQuery({
-    queryKey: historyKey,
-    queryFn: async () => {
-      const previous = cache.getQueryData<Message[]>(historyKey) || [];
-      const next = await customerApi.history(
-        session!,
-        previous.at(-1)?.sequence || 0,
-      );
-      return [
-        ...previous,
-        ...next.filter(
-          (row) =>
-            !previous.some((existing) => existing.sequence === row.sequence),
-        ),
-      ];
-    },
+    ...(session
+      ? readHistory(session)
+      : {
+          queryKey: ["public-chat", "history", undefined],
+          queryFn: skipToken,
+        }),
     enabled: !!session && !busy,
     staleTime: 0,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
+  const replies = useChatReplies(history.data);
 
   useEffect(() => {
     mounted.current = true;
@@ -96,9 +124,9 @@ export function useCustomerChat() {
     locked.current = false;
     if (mounted.current) setBusy(null);
   };
-  const refresh = async (current: CustomerSession) => {
+  const refresh = async (current: CustomerSession, isCurrent = () => true) => {
     const saved = await customerApi.snapshot(current);
-    if (mounted.current) {
+    if (mounted.current && isCurrent()) {
       cache.setQueryData(
         ["public-chat", "snapshot", current.conversation_id],
         saved,
@@ -141,49 +169,99 @@ export function useCustomerChat() {
     return action;
   };
   const send = async (retry = false) => {
-    if (!config.data || !acquire("message")) return;
+    if (
+      !config.data ||
+      (!!sessionRef.current && expiredChat(error)) ||
+      access.retryAt ||
+      (!sessionRef.current && !access.ready) ||
+      !acquire("message")
+    )
+      return;
     let current = sessionRef.current;
     const pending = retry
-      ? current?.pendingMessage
-      : { request_id: crypto.randomUUID(), message: draft.trim() };
+      ? (current?.pendingMessage ?? optimistic)
+      : {
+          request_id: crypto.randomUUID(),
+          message: draft.trim(),
+          created_at: new Date().toISOString(),
+          after_sequence: history.data?.at(-1)?.sequence ?? 0,
+        };
     if (
       !pending?.message ||
+      pending.retryable === false ||
       current?.uncertainActions.length ||
-      (!retry && current?.pendingMessage)
+      (!retry && (current?.pendingMessage || optimistic))
     ) {
       release();
       return;
     }
+    if (messageLength(pending.message) > maxLength) {
+      try {
+        if (current) persist({ ...current, pendingMessage: undefined });
+        setOptimistic(undefined);
+        setDraft((value) => value || pending.message);
+        setError(
+          new Error(
+            `Shorten your message to ${maxLength} characters and try again.`,
+          ),
+        );
+      } catch (err) {
+        setError(err);
+      } finally {
+        release();
+      }
+      return;
+    }
+    setOptimistic(pending);
+    if (!retry) setDraft("");
+    const turn = stream.start(
+      pending.request_id,
+      !snapshot.data?.handoff_active,
+    );
     try {
       if (!current) {
-        const created = await customerApi.create();
-        if (!mounted.current) return;
-        current = { ...created, uncertainActions: [] };
+        const { conversation_id, token } = await access.create({}, turn.signal);
+        if (!turn.isCurrent()) return;
+        turn.signal.throwIfAborted();
+        current = { conversation_id, token, uncertainActions: [] };
       }
       current = { ...current, pendingMessage: pending };
       persist(current);
-      setDraft("");
       const activeSession = current;
-      const sendMessage = () => customerApi.send(activeSession, pending);
-      const response = await sendMessage().catch(async (err: unknown) => {
-        if (!isConversationBusy(err)) throw err;
-        // Keep the original request ID so the server can replay a completed turn.
-        for (const delay of [250, 750]) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          if (!mounted.current) throw err;
-          try {
-            return await sendMessage();
-          } catch (retryError) {
-            if (!isConversationBusy(retryError)) throw retryError;
-          }
-        }
-        throw err;
+      const historyQuery = readHistory(activeSession);
+      await cache.cancelQueries({
+        queryKey: historyQuery.queryKey,
+        exact: true,
       });
-      if (!mounted.current) return;
+      const response = await streamChatMessage(
+        activeSession,
+        pending,
+        turn.signal,
+        (event) => {
+          if (!turn.isCurrent() || turn.signal.aborted) return;
+          if (
+            event.type === "message_accepted" &&
+            !sessionRef.current?.pendingMessage?.accepted
+          )
+            persist({
+              ...activeSession,
+              pendingMessage: { ...pending, accepted: true },
+            });
+          turn.onProgress(event);
+        },
+      );
+      if (!turn.isCurrent()) return;
       const next = { ...sessionRef.current!, pendingMessage: undefined };
       persist(next);
-      // Saved history is authoritative; response text never triggers confirmation.
-      await refresh(next);
+      replies.acknowledge(pending, response.reply);
+      setOptimistic(undefined);
+      turn.complete();
+      const saved = await Promise.allSettled([
+        refresh(next, turn.isCurrent),
+        cache.fetchQuery(historyQuery),
+      ]);
+      if (!turn.isCurrent()) return;
+      if (saved[0].status === "rejected") setError(saved[0].reason);
       if (
         !response.reply?.trim() &&
         !response.handoff_active &&
@@ -195,9 +273,32 @@ export function useCustomerChat() {
           ),
         );
     } catch (err) {
-      if (mounted.current) setError(err);
+      if (!turn.isCurrent()) return;
+      turn.interrupt();
+      if (!turn.signal.aborted) {
+        setError(err);
+        access.recordRejection(err);
+        const saved = sessionRef.current;
+        if (canEditRejectedMessage(err)) {
+          if (saved) persist({ ...saved, pendingMessage: undefined });
+          setOptimistic(undefined);
+          setDraft((value) => value || pending.message);
+          turn.complete();
+        } else if (
+          err instanceof ApiError &&
+          err.metadata.retryable === false &&
+          saved?.pendingMessage
+        )
+          persist({
+            ...saved,
+            pendingMessage: { ...saved.pendingMessage, retryable: false },
+          });
+      }
     } finally {
-      release();
+      if (turn.isCurrent()) {
+        turn.release();
+        release();
+      }
     }
   };
   const checkAction = async (actionId: string) => {
@@ -215,6 +316,8 @@ export function useCustomerChat() {
     const current = sessionRef.current;
     if (
       !current ||
+      expiredChat(error) ||
+      access.retryAt ||
       current.pendingMessage ||
       current.uncertainActions.includes(action.id) ||
       snapshot.error ||
@@ -254,18 +357,32 @@ export function useCustomerChat() {
       if (!mounted.current) return;
       // Even a lost response is recoverable by explicit snapshot checking. A 409
       // while the server holds its lock never proves failure or enables a retry.
+      if (rejectedBeforeConfirmation(err) && sessionRef.current) {
+        const saved = sessionRef.current;
+        persist({
+          ...saved,
+          uncertainActions: saved.uncertainActions.filter(
+            (id) => id !== action.id,
+          ),
+        });
+      }
+      access.recordRejection(err);
       setError(err);
     } finally {
       release();
     }
   };
   const reset = () => {
-    if (locked.current) return;
+    if (locked.current && stream.view?.phase !== "active") return;
     try {
       persist(null);
+      stream.clear();
+      release();
       cache.removeQueries({ queryKey: ["public-chat", "snapshot"] });
       cache.removeQueries({ queryKey: ["public-chat", "history"] });
       setDraft("");
+      setOptimistic(undefined);
+      replies.clear();
       setError(undefined);
       setNotice("");
     } catch (err) {
@@ -273,25 +390,27 @@ export function useCustomerChat() {
     }
   };
   const failure =
-    error || (!isConversationBusy(snapshot.error) && snapshot.error) || history.error;
-  const publicFailure =
-    failure instanceof ApiError && failure.status >= 500
-      ? new Error(
-          "We couldn’t complete that request right now. Please try again shortly.",
-        )
-      : failure;
-  const invalidSession = [error, snapshot.error, history.error].some(
-    (err) =>
-      err instanceof ApiError && (err.status === 401 || err.status === 404),
-  );
+    error ||
+    access.limitError ||
+    (!isConversationBusy(snapshot.error) && snapshot.error) ||
+    history.error;
+  const invalidSession =
+    !!session && [error, snapshot.error, history.error].some(expiredChat);
   return {
     session,
     config,
     snapshot,
     history,
+    previews: replies.previews,
     busy,
-    error: publicFailure,
+    pending: session?.pendingMessage ?? optimistic,
+    stream: stream.view,
+    stop: stream.stop,
+    error: chatError(failure, access.retryAt),
     invalidSession,
+    verification: session ? undefined : access.widget,
+    writeBlocked: !!access.retryAt || (!session && !access.ready),
+    maxLength,
     notice,
     draft,
     setDraft,
@@ -301,7 +420,7 @@ export function useCustomerChat() {
     reset,
     refresh: async () => {
       const current = sessionRef.current;
-      if (!current || !acquire("check")) return;
+      if (!current || expiredChat(error) || !acquire("check")) return;
       try {
         await refresh(current);
       } catch (err) {

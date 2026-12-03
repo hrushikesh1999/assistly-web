@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowUp,
   FlaskConical,
   RefreshCw,
   RotateCcw,
@@ -16,11 +15,10 @@ import {
   saveChat,
 } from "../chat-state";
 import { useLabels, useReferences } from "../data";
-import { readMessages, useMessages } from "../messages";
+import { messageHistoryKey, readMessages, useMessages } from "../messages";
 import { formatTime } from "../time";
 import type {
   Appointment,
-  ChatResponse,
   ChatSession,
   Conversation,
   PendingAction,
@@ -35,6 +33,23 @@ import {
   PageHeader,
   Submit,
 } from "../ui";
+import ChatInput from "../customer/ChatInput";
+import ChatVerification from "../customer/ChatVerification";
+import { streamChatMessage } from "../customer/chatStream";
+import {
+  canEditRejectedMessage,
+  chatError,
+  chatMessageLimit,
+  expiredChat,
+  messageLength,
+  rejectedBeforeConfirmation,
+  useChatAccess,
+} from "../customer/chatAccess";
+import MessageList from "../customer/MessageList";
+import { useChatReplies } from "../customer/useChatReplies";
+import { useChatStream } from "../customer/useChatStream";
+import "../customer/customer.css";
+
 export default function TestChat() {
   const [session, setSession] = useState<ChatSession | null>(loadChat);
   const currentRef = useRef(session);
@@ -45,11 +60,14 @@ export default function TestChat() {
   const [draft, setDraft] = useState("");
   const [reset, setReset] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const end = useRef<HTMLDivElement>(null);
+  const stream = useChatStream();
+  const access = useChatAccess();
+  const maxLength = chatMessageLimit();
   const cache = useQueryClient();
   const refs = useReferences();
   const labels = useLabels();
-  const messages = useMessages(session?.conversation_id, session?.token);
+  const messages = useMessages(session?.conversation_id, session?.token, !busy);
+  const replies = useChatReplies(messages.data);
   const conversations = useQuery({
     queryKey: ["test-conversations", session?.conversation_id],
     queryFn: () => allPages<Conversation>("/conversations"),
@@ -57,10 +75,11 @@ export default function TestChat() {
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
   });
+  const invalidSession = !!session && [error, messages.error].some(expiredChat);
   const update = (next: ChatSession | null) => {
     if (!mounted.current) return;
-    currentRef.current = next;
     saveChat(next);
+    currentRef.current = next;
     setSession(next);
   };
   useEffect(() => {
@@ -73,9 +92,6 @@ export default function TestChat() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  useEffect(() => {
-    end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [messages.data?.length]);
   useEffect(() => {
     const conversation = conversations.data?.find(
       (c) => c.id === currentRef.current?.conversation_id,
@@ -104,30 +120,77 @@ export default function TestChat() {
     busyRef.current = false;
     setBusy(false);
   };
-  const refresh = async () => {
+  const refresh = async (isCurrent = () => true) => {
     if (!mounted.current) return;
     await cache.invalidateQueries();
-    await messages.refetch();
+    if (isCurrent()) await messages.refetch();
   };
   const send = async (retry = false) => {
     const current = currentRef.current;
-    if (!current || !beginBusy()) return;
+    if (
+      !current ||
+      invalidSession ||
+      access.retryAt ||
+      (!retry && current.pendingMessage) ||
+      !beginBusy()
+    )
+      return;
     const pending = retry
       ? current.pendingMessage
-      : { request_id: crypto.randomUUID(), message: draft.trim() };
-    if (!pending?.message) {
+      : {
+          request_id: crypto.randomUUID(),
+          message: draft.trim(),
+          created_at: new Date().toISOString(),
+          after_sequence: messages.data?.at(-1)?.sequence ?? 0,
+        };
+    if (!pending?.message || pending.retryable === false) {
       endBusy();
       return;
     }
-    update({ ...current, pendingMessage: pending });
-    setDraft("");
+    if (messageLength(pending.message) > maxLength) {
+      try {
+        update({ ...current, pendingMessage: undefined });
+        setDraft((value) => value || pending.message);
+        setError(
+          new Error(
+            `Shorten your message to ${maxLength} characters and try again.`,
+          ),
+        );
+      } catch (err) {
+        setError(err);
+      } finally {
+        endBusy();
+      }
+      return;
+    }
     setError(undefined);
+    const turn = stream.start(pending.request_id, !current.handoff);
     try {
-      const response = await api<ChatResponse>(
-        "/chat/messages",
-        json("POST", { conversation_id: current.conversation_id, ...pending }),
-        { customerToken: current.token },
+      update({ ...current, pendingMessage: pending });
+      if (!retry) setDraft("");
+      await cache.cancelQueries({
+        queryKey: messageHistoryKey(current.conversation_id, current.token),
+        exact: true,
+      });
+      const response = await streamChatMessage(
+        current,
+        pending,
+        turn.signal,
+        (event) => {
+          const latest = currentRef.current;
+          if (!turn.isCurrent() || turn.signal.aborted || !latest) return;
+          if (
+            event.type === "message_accepted" &&
+            !latest.pendingMessage?.accepted
+          )
+            update({
+              ...latest,
+              pendingMessage: { ...pending, accepted: true },
+            });
+          turn.onProgress(event);
+        },
       );
+      if (!turn.isCurrent()) return;
       const latest = currentRef.current!;
       update({
         ...latest,
@@ -135,9 +198,19 @@ export default function TestChat() {
         handoff: response.handoff_active,
         actions: response.handoff_active
           ? latest.actions
-          : response.pending_actions,
+          : response.pending_actions.map((action) => ({
+              ...action,
+              details: Object.fromEntries(
+                Object.entries(action.details).filter(
+                  (entry): entry is [string, string] => entry[1] !== null,
+                ),
+              ),
+            })),
       });
-      await refresh();
+      replies.acknowledge(pending, response.reply);
+      turn.complete();
+      await refresh(turn.isCurrent);
+      if (!turn.isCurrent()) return;
       if (
         !response.reply?.trim() &&
         !response.handoff_active &&
@@ -149,9 +222,31 @@ export default function TestChat() {
           ),
         );
     } catch (err) {
-      setError(err);
+      if (!turn.isCurrent()) return;
+      turn.interrupt();
+      if (!turn.signal.aborted) {
+        setError(err);
+        access.recordRejection(err);
+        const latest = currentRef.current;
+        if (canEditRejectedMessage(err) && latest) {
+          update({ ...latest, pendingMessage: undefined });
+          setDraft((value) => value || pending.message);
+          turn.complete();
+        } else if (
+          err instanceof ApiError &&
+          err.metadata.retryable === false &&
+          latest?.pendingMessage
+        )
+          update({
+            ...latest,
+            pendingMessage: { ...latest.pendingMessage, retryable: false },
+          });
+      }
     } finally {
-      endBusy();
+      if (turn.isCurrent()) {
+        turn.release();
+        endBusy();
+      }
     }
   };
   const reconcile = async (action: PendingAction) => {
@@ -193,6 +288,9 @@ export default function TestChat() {
     const current = currentRef.current;
     if (
       !current ||
+      invalidSession ||
+      access.retryAt ||
+      current.pendingMessage ||
       !canConfirm(action, current, busyRef.current) ||
       !beginBusy()
     )
@@ -212,6 +310,7 @@ export default function TestChat() {
         json("POST"),
         { customerToken: current.token },
       );
+      if (!mounted.current) return;
       const latest = currentRef.current!;
       update({
         ...latest,
@@ -220,7 +319,19 @@ export default function TestChat() {
       });
       await refresh();
     } catch (err) {
-      if (err instanceof ApiError && err.status > 0 && err.status < 500) {
+      if (rejectedBeforeConfirmation(err)) {
+        const saved = currentRef.current!;
+        update({
+          ...saved,
+          uncertain: saved.uncertain.filter((id) => id !== action.id),
+        });
+        access.recordRejection(err);
+        setError(err);
+      } else if (
+        err instanceof ApiError &&
+        err.status > 0 &&
+        err.status < 500
+      ) {
         try {
           const found = await reconcile(action);
           if (!found) setError(err);
@@ -251,7 +362,8 @@ export default function TestChat() {
             <button
               onClick={() => setReset(true)}
               disabled={
-                busy || !!session.pendingMessage || !!session.uncertain.length
+                (busy && stream.view?.phase !== "active") ||
+                (!!session.uncertain.length && !invalidSession)
               }
             >
               <RotateCcw size={16} /> New conversation
@@ -265,7 +377,9 @@ export default function TestChat() {
         use your configured model account.
       </Notice>
       <div className="test-chat-layout">
-        <section className="panel test-chat">
+        <section
+          className={`panel test-chat ${session ? "test-chat-active" : ""}`}
+        >
           <div className="panel-heading">
             <div className="inline">
               <span className="section-icon">
@@ -298,23 +412,17 @@ export default function TestChat() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!beginBusy()) return;
+                  if (!access.ready || access.retryAt || !beginBusy()) return;
                   const data = new FormData(e.currentTarget);
                   setError(undefined);
                   try {
-                    const result = await api<{
-                      conversation_id: string;
-                      token: string;
-                    }>(
-                      "/chat/conversations",
-                      json("POST", {
-                        name: String(data.get("name")).trim() || null,
-                        contact: String(data.get("contact")).trim() || null,
-                      }),
-                      "public",
-                    );
+                    const { conversation_id, token } = await access.create({
+                      name: String(data.get("name")).trim() || null,
+                      contact: String(data.get("contact")).trim() || null,
+                    });
                     update({
-                      ...result,
+                      conversation_id,
+                      token,
                       actions: [],
                       handoff: false,
                       completed: [],
@@ -322,6 +430,7 @@ export default function TestChat() {
                     });
                     await cache.invalidateQueries();
                   } catch (err) {
+                    access.recordRejection(err);
                     setError(err);
                   } finally {
                     endBusy();
@@ -338,7 +447,18 @@ export default function TestChat() {
                 <Field label="Phone or email (optional)">
                   <input name="contact" maxLength={200} />
                 </Field>
-                <Submit busy={busy}>Start conversation</Submit>
+                {access.widget && (
+                  <ChatVerification
+                    key={access.widget.version}
+                    {...access.widget}
+                  />
+                )}
+                <Submit
+                  busy={busy}
+                  disabled={!access.ready || !!access.retryAt}
+                >
+                  Start conversation
+                </Submit>
               </form>
             </div>
           ) : (
@@ -355,63 +475,62 @@ export default function TestChat() {
                   <RefreshCw size={16} />
                 </button>
               </div>
-              {session.handoff && (
-                <div className="handoff-banner">
-                  <strong>Waiting for staff</strong>
-                  <p>
-                    Your messages are saved. Resume AI from Conversations to
-                    continue automated replies.
-                  </p>
-                </div>
-              )}
-              <ErrorNotice error={messages.error} />
-              <div className="message-history test-history" aria-live="polite">
-                {messages.isPending ? (
-                  <Loading />
-                ) : !messages.data?.length ? (
-                  <div className="chat-welcome">
-                    <MessageCircle size={26} />
-                    <h3>Say hello.</h3>
-                    <p>Your assistant is ready for its first question.</p>
+              <MessageList
+                key={session.conversation_id}
+                messages={messages.data || []}
+                previews={replies.previews}
+                pending={session.pendingMessage}
+                stream={stream.view}
+                failed={!!session.pendingMessage && !busy}
+                zone={labels.zone}
+                empty={
+                  messages.isPending ? (
+                    <Loading />
+                  ) : (
+                    <div className="chat-welcome">
+                      <MessageCircle size={26} />
+                      <h3>Say hello.</h3>
+                      <p>Your assistant is ready for its first question.</p>
+                    </div>
+                  )
+                }
+              >
+                {session.handoff && (
+                  <div className="handoff-banner">
+                    <strong>Waiting for staff</strong>
+                    <p>
+                      Your messages are saved. Resume AI from Conversations to
+                      continue automated replies.
+                    </p>
                   </div>
-                ) : (
-                  messages.data
-                    .filter((m) => m.content)
-                    .map((m) => (
-                      <article
-                        className={`message ${m.role === "human" ? "human" : "assistant"}`}
-                        key={m.sequence}
-                      >
-                        <small>
-                          {m.role === "human" ? "You · customer" : "Assistant"}
-                        </small>
-                        <p>{m.content}</p>
-                      </article>
-                    ))
                 )}
-                {session.pendingMessage &&
-                  !messages.data?.some(
-                    (m) =>
-                      m.role === "human" &&
-                      m.content === session.pendingMessage?.message &&
-                      m.sequence === messages.data.at(-1)?.sequence,
-                  ) && (
-                    <article className="message human pending">
-                      <small>{busy ? "Sending…" : "Awaiting retry"}</small>
-                      <p>{session.pendingMessage.message}</p>
-                    </article>
-                  )}
-                <div ref={end} />
-              </div>
-              {session.pendingMessage && !busy && (
-                <div className="retry-banner">
-                  <p>
-                    The last message needs a retry. Its original request
-                    reference will be reused.
-                  </p>
-                  <button onClick={() => send(true)}>Retry message</button>
-                </div>
-              )}
+                <ErrorNotice error={chatError(messages.error)} />
+                {invalidSession && (
+                  <Notice>Start a new conversation to continue.</Notice>
+                )}
+                {session.pendingMessage && !busy && !invalidSession && (
+                  <div className="retry-banner">
+                    <p>
+                      {session.pendingMessage.retryable === false
+                        ? "Start a new conversation to continue."
+                        : stream.view?.phase === "stopped"
+                          ? "Reply stopped. You can retry this message."
+                          : "The last message needs a retry."}
+                    </p>
+                    {session.pendingMessage.retryable !== false && (
+                      <button
+                        disabled={!!access.retryAt}
+                        onClick={() => send(true)}
+                      >
+                        Retry message
+                      </button>
+                    )}
+                  </div>
+                )}
+                <ErrorNotice
+                  error={chatError(error || access.limitError, access.retryAt)}
+                />
+              </MessageList>
               <form
                 className="chat-composer"
                 onSubmit={(e) => {
@@ -419,39 +538,35 @@ export default function TestChat() {
                   void send();
                 }}
               >
-                <textarea
-                  aria-label="Message your assistant"
+                <ChatInput
+                  label="Message your assistant"
                   placeholder={
                     session.handoff
-                      ? "Leave a message for staff…"
-                      : "Ask your assistant something…"
+                      ? "Leave a message for staff."
+                      : "Ask your assistant something."
                   }
-                  rows={2}
-                  maxLength={4000}
-                  required
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  disabled={busy || !!session.pendingMessage}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      if (draft.trim() && !busy && !session.pendingMessage)
-                        void send();
-                    }
-                  }}
+                  draft={draft}
+                  maxLength={maxLength}
+                  setDraft={setDraft}
+                  blocked={
+                    busy ||
+                    !!session.pendingMessage ||
+                    !!access.retryAt ||
+                    invalidSession
+                  }
+                  disabled={invalidSession}
+                  stop={
+                    stream.view?.phase === "active" ? stream.stop : undefined
+                  }
                 />
-                <button
-                  className="primary icon-button"
-                  type="submit"
-                  aria-label="Send message"
-                  disabled={busy || !draft.trim() || !!session.pendingMessage}
-                >
-                  <ArrowUp size={20} />
-                </button>
               </form>
             </>
           )}
-          <ErrorNotice error={error} />
+          {!session && (
+            <ErrorNotice
+              error={chatError(error || access.limitError, access.retryAt)}
+            />
+          )}
         </section>
         <aside className="chat-inspector">
           <section className="panel form-section">
@@ -558,7 +673,12 @@ export default function TestChat() {
                   ) : (
                     <button
                       className="primary"
-                      disabled={!canConfirm(action, session, busy, now)}
+                      disabled={
+                        !!session.pendingMessage ||
+                        !!access.retryAt ||
+                        invalidSession ||
+                        !canConfirm(action, session, busy, now)
+                      }
                       onClick={() => confirm(action)}
                     >
                       Confirm{" "}
@@ -582,6 +702,9 @@ export default function TestChat() {
           label="Start fresh"
           action={async () => {
             update(null);
+            stream.clear();
+            endBusy();
+            replies.clear();
             setError(undefined);
             setDraft("");
           }}

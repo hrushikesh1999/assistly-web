@@ -6,7 +6,14 @@ const sessionSchema = z.object({
   pendingMessage: z
     .object({
       request_id: z.string().uuid(),
-      message: z.string().min(1).max(4000),
+      message: z
+        .string()
+        .min(1)
+        .refine((value) => Array.from(value).length <= 4000),
+      created_at: z.string().optional(),
+      after_sequence: z.number().optional(),
+      accepted: z.boolean().optional(),
+      retryable: z.boolean().optional(),
     })
     .optional(),
   uncertainActions: z.array(z.string().uuid()).default([]),

@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
-  ArrowUp,
   CalendarDays,
   Check,
   CircleHelp,
   HeartHandshake,
   Info,
-  LoaderCircle,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -16,12 +14,15 @@ import {
 import { ErrorNotice, Loading, Modal, Notice } from "../ui";
 import { useCustomerChat } from "./useCustomerChat";
 import MessageList from "./MessageList";
+import ChatInput from "./ChatInput";
+import ChatVerification from "./ChatVerification";
 import ProposalCard from "./ProposalCard";
 import "./customer.css";
 
 export default function CustomerChat() {
   const chat = useCustomerChat();
   const [resetOpen, setResetOpen] = useState(false);
+  const [transcriptVersion, setTranscriptVersion] = useState(0);
   const [now, setNow] = useState(Date.now());
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -42,14 +43,17 @@ export default function CustomerChat() {
   const appointment = label("appointment", "appointment");
   const messages = chat.history.data || [];
   const actions = chat.snapshot.data?.actions || [];
-  const hasMessages = !!messages.length || !!chat.session?.pendingMessage;
+  const [reviewSession, setReviewSession] = useState<string>();
+  const sessionKey = chat.session?.conversation_id;
+  const reviewOpen = !!sessionKey && reviewSession === sessionKey;
   const handoff = chat.snapshot.data?.handoff_active || false;
   const uncertain = chat.session?.uncertainActions || [];
   const blocked =
     !!chat.busy ||
-    !!chat.session?.pendingMessage ||
+    !!chat.pending ||
     !!uncertain.length ||
     chat.invalidSession ||
+    chat.writeBlocked ||
     !config;
   const suggestions = [
     ...(config?.enabled_capabilities.includes("support")
@@ -118,10 +122,10 @@ export default function CustomerChat() {
           <span className="customer-private">
             <ShieldCheck size={14} /> A private conversation
           </span>
-          {chat.session && (
+          {(chat.session || chat.pending) && (
             <button
               className="customer-reset"
-              disabled={!!chat.busy}
+              disabled={!!chat.busy && chat.stream?.phase !== "active"}
               onClick={() => setResetOpen(true)}
             >
               <RotateCcw size={14} />
@@ -142,120 +146,152 @@ export default function CustomerChat() {
               />
               {handoff ? "AI replies paused" : "Here to help"}
             </span>
+            {!!actions.length && (
+              <button
+                type="button"
+                className="customer-review-toggle"
+                aria-expanded={reviewOpen}
+                aria-controls="customer-reviews"
+                onClick={() =>
+                  setReviewSession(reviewOpen ? undefined : sessionKey)
+                }
+              >
+                <CalendarDays size={15} />{" "}
+                {reviewOpen ? "Hide reviews" : "Review appointments"}
+              </button>
+            )}
             <span className="customer-ai-label">AI assistant</span>
           </div>
-          {chat.config.isPending ? (
-            <Loading />
-          ) : chat.config.error ? (
-            <div className="customer-unavailable">
-              <Info size={28} />
-              <h1>We couldn’t connect just yet.</h1>
-              <p>Please try again in a moment.</p>
-              <ErrorNotice error={chat.config.error} />
-              <button onClick={() => chat.config.refetch()}>
-                <RefreshCw size={15} /> Try again
-              </button>
-            </div>
-          ) : !hasMessages && !chat.session ? (
-            <div className="customer-welcome">
-              <h1>
-                How can we help
-                <br />
-                you today?
-              </h1>
-              <p>Ask a question or choose an option to get started.</p>
-              <div className="customer-suggestions">
-                {suggestions.map(
-                  ({ title, description, message, icon: Icon }) => (
-                    <button
-                      key={title}
-                      onClick={() => choose(message)}
-                      disabled={blocked}
-                    >
-                      <span className="suggestion-icon">
-                        <Icon size={19} />
-                      </span>
-                      <span>
-                        <strong>{title}</strong>
-                        <small>{description}</small>
-                      </span>
-                      <ArrowRight size={15} />
-                    </button>
-                  ),
-                )}
-              </div>
-              <span className="customer-no-signup">
-                <Check size={12} /> No account needed. Just ask.
-              </span>
-            </div>
-          ) : (
-            <>
-              {chat.history.isPending && <Loading />}
-              <MessageList
-                messages={messages}
-                pending={chat.session?.pendingMessage?.message}
-                sending={chat.busy === "message"}
-              />
-            </>
-          )}
-          {handoff && (
-            <div className="customer-handoff" role="status">
-              <HeartHandshake size={20} />
-              <div>
-                <strong>Your conversation has been handed over.</strong>
-                <p>
-                  AI replies are paused. You can leave a message, which will be
-                  saved for staff. Staff replies aren’t available in this chat
-                  yet.
-                </p>
-              </div>
-            </div>
-          )}
-          {chat.invalidSession ? (
-            <div className="customer-session-error">
-              <Notice>
-                This session is no longer accessible. Start a new chat to
-                continue. Earlier bookings won’t be available in the new
-                session.
-              </Notice>
-              <button onClick={() => setResetOpen(true)}>Start new chat</button>
-            </div>
-          ) : (
-            <ErrorNotice error={chat.error} />
-          )}
-          {chat.notice && <Notice kind="info">{chat.notice}</Notice>}
-          {!!uncertain.length && !chat.invalidSession && (
-            <div className="customer-recovery">
-              <Info size={16} />
-              <div>
-                <strong>Let’s check your last change.</strong>
-                <p>
-                  We’ll check the saved result before offering another attempt.
-                </p>
-                {uncertain.map((id) => (
-                  <button
-                    key={id}
-                    disabled={!!chat.busy}
-                    onClick={() => chat.checkAction(id)}
-                  >
-                    Check saved result
+          <MessageList
+            key={transcriptVersion}
+            messages={messages}
+            previews={chat.previews}
+            pending={chat.pending}
+            stream={chat.stream}
+            failed={!!chat.pending && !chat.busy}
+            zone={config?.timezone || "UTC"}
+            empty={
+              chat.config.isPending ? (
+                <Loading />
+              ) : chat.config.error ? (
+                <div className="customer-unavailable">
+                  <Info size={28} />
+                  <h1>We couldn’t connect just yet.</h1>
+                  <p>Please try again in a moment.</p>
+                  <ErrorNotice error={chat.config.error} />
+                  <button onClick={() => chat.config.refetch()}>
+                    <RefreshCw size={15} /> Try again
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {chat.session?.pendingMessage &&
-            !chat.busy &&
-            !chat.invalidSession && (
-              <div className="customer-recovery">
-                <RefreshCw size={16} />
+                </div>
+              ) : !chat.session ? (
+                <div className="customer-welcome">
+                  <h1>
+                    How can we help
+                    <br />
+                    you today?
+                  </h1>
+                  <p>Ask a question or choose an option to get started.</p>
+                  <div className="customer-suggestions">
+                    {suggestions.map(
+                      ({ title, description, message, icon: Icon }) => (
+                        <button
+                          key={title}
+                          onClick={() => choose(message)}
+                          disabled={blocked}
+                        >
+                          <span className="suggestion-icon">
+                            <Icon size={19} />
+                          </span>
+                          <span>
+                            <strong>{title}</strong>
+                            <small>{description}</small>
+                          </span>
+                          <ArrowRight size={15} />
+                        </button>
+                      ),
+                    )}
+                  </div>
+                  <span className="customer-no-signup">
+                    <Check size={12} /> No account needed. Just ask.
+                  </span>
+                </div>
+              ) : chat.history.isPending ? (
+                <Loading />
+              ) : null
+            }
+          >
+            {handoff && (
+              <div className="customer-handoff" role="status">
+                <HeartHandshake size={20} />
                 <div>
-                  <strong>Your message needs a retry.</strong>
-                  <p>Retry to send the same message safely.</p>
-                  <button onClick={() => chat.send(true)}>Retry message</button>
+                  <strong>Your conversation has been handed over.</strong>
+                  <p>
+                    AI replies are paused. You can leave a message, which will
+                    be saved for staff. Staff replies aren’t available in this
+                    chat yet.
+                  </p>
                 </div>
               </div>
             )}
+            {chat.invalidSession ? (
+              <div className="customer-session-error">
+                <Notice>
+                  This session is no longer accessible. Start a new chat to
+                  continue. Earlier bookings won’t be available in the new
+                  session.
+                </Notice>
+                <button onClick={() => setResetOpen(true)}>
+                  Start new chat
+                </button>
+              </div>
+            ) : (
+              <ErrorNotice error={chat.error} />
+            )}
+            {chat.notice && <Notice kind="info">{chat.notice}</Notice>}
+            {!!uncertain.length && !chat.invalidSession && (
+              <div className="customer-recovery">
+                <Info size={16} />
+                <div>
+                  <strong>Let’s check your last change.</strong>
+                  <p>
+                    We’ll check the saved result before offering another
+                    attempt.
+                  </p>
+                  {uncertain.map((id) => (
+                    <button
+                      key={id}
+                      disabled={!!chat.busy}
+                      onClick={() => chat.checkAction(id)}
+                    >
+                      Check saved result
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {chat.pending && !chat.busy && !chat.invalidSession && (
+              <div className="customer-recovery">
+                <RefreshCw size={16} />
+                <div>
+                  <strong>
+                    {chat.stream?.phase === "stopped"
+                      ? "Reply stopped."
+                      : "The reply couldn't finish."}
+                  </strong>
+                  {chat.pending.retryable === false ? (
+                    <p>Start a new chat to continue.</p>
+                  ) : (
+                    <button
+                      disabled={chat.writeBlocked}
+                      onClick={() => chat.send(true)}
+                    >
+                      Retry message
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </MessageList>
           <form
             className="customer-composer"
             onSubmit={(e) => {
@@ -263,43 +299,25 @@ export default function CustomerChat() {
               if (chat.draft.trim() && !blocked) void chat.send();
             }}
           >
-            <div className="customer-input-wrap">
-              <textarea
-                ref={input}
-                aria-label="Your message"
-                placeholder={
-                  handoff ? "Leave a message for staff…" : "Ask us anything…"
-                }
-                value={chat.draft}
-                onChange={(e) => chat.setDraft(e.target.value)}
-                rows={2}
-                maxLength={4000}
-                required
-                disabled={blocked}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !e.nativeEvent.isComposing
-                  ) {
-                    e.preventDefault();
-                    if (chat.draft.trim() && !blocked) void chat.send();
-                  }
-                }}
+            {config && chat.verification && (
+              <ChatVerification
+                key={chat.verification.version}
+                {...chat.verification}
               />
-              <button
-                type="submit"
-                className="primary"
-                aria-label="Send message"
-                disabled={blocked || !chat.draft.trim()}
-              >
-                {chat.busy === "message" ? (
-                  <LoaderCircle size={19} className="spin" />
-                ) : (
-                  <ArrowUp size={20} />
-                )}
-              </button>
-            </div>
+            )}
+            <ChatInput
+              ref={input}
+              label="Your message"
+              placeholder={
+                handoff ? "Leave a message for staff." : "Ask us anything."
+              }
+              draft={chat.draft}
+              maxLength={chat.maxLength}
+              setDraft={chat.setDraft}
+              blocked={blocked}
+              stop={chat.stream?.phase === "active" ? chat.stop : undefined}
+              disabled={chat.invalidSession || !config}
+            />
             <div className="customer-composer-note">
               <span>
                 AI can make mistakes. Review details before confirming.
@@ -309,7 +327,7 @@ export default function CustomerChat() {
                   type="button"
                   className="customer-refresh"
                   aria-label="Refresh conversation"
-                  disabled={!!chat.busy}
+                  disabled={!!chat.busy || chat.invalidSession}
                   onClick={() => chat.refresh()}
                 >
                   <RefreshCw size={13} />
@@ -320,7 +338,8 @@ export default function CustomerChat() {
         </section>
         {!!actions.length && (
           <aside
-            className="customer-review-panel"
+            className={`customer-review-panel ${reviewOpen ? "is-open" : ""}`}
+            id="customer-reviews"
             aria-label="Appointment reviews"
           >
             <div className="customer-review-title">
@@ -339,10 +358,11 @@ export default function CustomerChat() {
                 busy={!!chat.busy}
                 disabled={
                   handoff ||
-                  !!chat.session?.pendingMessage ||
+                  !!chat.pending ||
                   !!chat.snapshot.error ||
                   !!uncertain.length ||
-                  chat.invalidSession
+                  chat.invalidSession ||
+                  chat.writeBlocked
                 }
                 uncertain={uncertain.includes(action.id)}
                 onConfirm={(patientName) => chat.confirm(action, patientName)}
@@ -372,7 +392,7 @@ export default function CustomerChat() {
               chat won’t have access to your earlier bookings, even if you use
               the same name or phone number.
             </p>
-            {(!!uncertain.length || !!chat.session?.pendingMessage) && (
+            {(!!uncertain.length || !!chat.pending) && (
               <Notice kind="info">
                 A request still needs checking. Starting over won’t undo any
                 booking that may have been saved.
@@ -384,6 +404,8 @@ export default function CustomerChat() {
                 className="primary"
                 onClick={() => {
                   chat.reset();
+                  setTranscriptVersion((version) => version + 1);
+                  setReviewSession(undefined);
                   setResetOpen(false);
                   input.current?.focus();
                 }}

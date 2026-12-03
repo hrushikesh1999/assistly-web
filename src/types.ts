@@ -104,5 +104,12 @@ export interface ChatSession {
   completed: string[];
   uncertain: string[];
   attempts?: Record<string, number>;
-  pendingMessage?: { request_id: string; message: string };
+  pendingMessage?: {
+    request_id: string;
+    message: string;
+    created_at?: string;
+    after_sequence?: number;
+    accepted?: boolean;
+    retryable?: boolean;
+  };
 }

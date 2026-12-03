@@ -11,15 +11,22 @@ export async function readMessages(
     (cursor) =>
       api<Message[]>(
         `${customerToken ? "/chat" : ""}/conversations/${id}/messages?after=${cursor}`,
-        {},
+        customerToken ? { cache: "no-store" } : {},
         customerToken ? { customerToken } : "admin",
       ),
     after,
   );
 }
-export function useMessages(id?: string, customerToken?: string) {
+export const messageHistoryKey = (id?: string, customerToken?: string) =>
+  ["messages", customerToken ? "customer" : "admin", id] as const;
+
+export function useMessages(
+  id?: string,
+  customerToken?: string,
+  enabled = true,
+) {
   const cache = useQueryClient();
-  const key = ["messages", customerToken ? "customer" : "admin", id];
+  const key = messageHistoryKey(id, customerToken);
   return useQuery({
     queryKey: key,
     queryFn: async () => {
@@ -34,7 +41,7 @@ export function useMessages(id?: string, customerToken?: string) {
         ...rows.filter((r) => !previous.some((p) => p.sequence === r.sequence)),
       ];
     },
-    enabled: !!id,
+    enabled: !!id && enabled,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
   });

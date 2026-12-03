@@ -5,17 +5,22 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public readonly metadata: {
+      code?: string;
+      retryable?: boolean;
+      retryAfter?: number;
+    } = {},
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
 // Authentication is explicit: shared transport never reads browser storage.
-export async function request<T>(
+export async function requestResponse(
   path: string,
   options: RequestInit = {},
   token?: string,
-): Promise<T> {
+): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.delete("Authorization");
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -24,7 +29,8 @@ export async function request<T>(
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, { ...options, headers });
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
     throw new ApiError(
       0,
       "Cannot reach the server. Check your connection and try again.",
@@ -32,8 +38,15 @@ export async function request<T>(
   }
   if (!response.ok) {
     let message = `Request failed (${response.status}). Please try again.`;
+    const metadata: ApiError["metadata"] = {};
+    const retryAfter = response.headers.get("Retry-After");
+    if (retryAfter && /^\d+$/.test(retryAfter))
+      metadata.retryAfter = Number(retryAfter);
     try {
       const body = await response.json();
+      if (typeof body.code === "string") metadata.code = body.code;
+      if (typeof body.retryable === "boolean")
+        metadata.retryable = body.retryable;
       if (typeof body.detail === "string") message = body.detail;
       else if (Array.isArray(body.detail))
         message = body.detail
@@ -45,8 +58,17 @@ export async function request<T>(
     } catch {
       /* Keep the generic message when the response is not JSON. */
     }
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, metadata);
   }
+  return response;
+}
+
+export async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string,
+): Promise<T> {
+  const response = await requestResponse(path, options, token);
   return response.status === 204
     ? (undefined as T)
     : (response.json() as Promise<T>);

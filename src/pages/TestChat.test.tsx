@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TestChat from "./TestChat";
 import { saveChat } from "../chat-state";
 import type { ChatSession } from "../types";
+import { finishedStream } from "../customer/chatStream.fixture";
 vi.mock("../data", () => ({
   useLabels: () => ({
     zone: "Asia/Kolkata",
@@ -25,17 +26,8 @@ vi.mock("../data", () => ({
     error: null,
   }),
 }));
-vi.mock("../messages", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../messages")>()),
-  useMessages: () => ({
-    data: [],
-    isPending: false,
-    error: null,
-    refetch: async () => ({}),
-  }),
-}));
 const base: ChatSession = {
-  conversation_id: "demo-conversation",
+  conversation_id: "c3333333-3333-4333-8333-333333333333",
   token: "customer-token",
   actions: [],
   completed: [],
@@ -104,17 +96,15 @@ describe("test-chat interactions", () => {
     let attempts = 0;
     const fetcher = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementation(async (url) => {
-        if (String(url).endsWith("/chat/messages")) {
+      .mockImplementation(async (url, options) => {
+        if (String(url).endsWith("/chat/messages/stream")) {
           attempts++;
           if (attempts === 1) throw new Error("offline");
-          return new Response(
-            JSON.stringify({
-              reply: "Hello",
-              handoff_active: false,
-              pending_actions: [],
-            }),
-          );
+          return finishedStream(options?.body, {
+            reply: "Hello",
+            handoff_active: false,
+            pending_actions: [],
+          });
         }
         return new Response("[]");
       });
@@ -128,12 +118,59 @@ describe("test-chat interactions", () => {
     );
     await waitFor(() => expect(attempts).toBe(2));
     const calls = fetcher.mock.calls.filter(([url]) =>
-      String(url).endsWith("/chat/messages"),
+      String(url).endsWith("/chat/messages/stream"),
     );
     expect(calls[0][1]?.body).toBe(calls[1][1]?.body);
     expect(new Headers(calls[1][1]?.headers).get("Authorization")).toBe(
       "Bearer customer-token",
     );
+  });
+  it("displays the current answer while workspace history is still refreshing", async () => {
+    let sent = false;
+    let releaseHistory = () => {};
+    const rows = [
+      { sequence: 1, role: "human", content: "Earlier question" },
+      { sequence: 2, role: "ai", content: "Earlier reply" },
+    ];
+    const holdHistory = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/chat/messages/stream") {
+        sent = true;
+        return finishedStream(options?.body, {
+          reply: "This turn's reply",
+          handoff_active: false,
+          pending_actions: [],
+        });
+      }
+      if (path.endsWith("/messages")) {
+        if (sent) await holdHistory;
+        const after = Number(new URL(String(url)).searchParams.get("after"));
+        return Response.json(rows.filter((row) => row.sequence > after));
+      }
+      return Response.json([]);
+    });
+    const client = mount();
+    await screen.findByText("Earlier reply");
+    fireEvent.change(screen.getByLabelText("Message your assistant"), {
+      target: { value: "New question" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("This turn's reply");
+    expect(screen.getAllByText("Earlier reply")).toHaveLength(1);
+    rows.push(
+      { sequence: 3, role: "human", content: "New question" },
+      { sequence: 4, role: "ai", content: "This turn's reply" },
+    );
+    await act(async () => releaseHistory());
+    await waitFor(() =>
+      expect(
+        client.getQueryData(["messages", "customer", base.conversation_id]),
+      ).toHaveLength(4),
+    );
+    expect(screen.getAllByText("This turn's reply")).toHaveLength(1);
   });
   it("disables confirmation during human handoff", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(
@@ -159,32 +196,33 @@ describe("test-chat interactions", () => {
     expect(screen.getByText("Waiting for staff")).toBeDefined();
   });
   it("does not restore a customer token after logout while a message completes", async () => {
-    let finish: (value: Response) => void = () => {};
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
-      String(url).endsWith("/chat/messages")
-        ? new Promise<Response>((resolve) => {
-            finish = resolve;
-          })
-        : new Response("[]"),
-    );
+    let finish = () => {};
+    let signal: AbortSignal | null | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+      if (!String(url).endsWith("/chat/messages/stream"))
+        return new Response("[]");
+      signal = options?.signal;
+      return new Promise<Response>((resolve) => {
+        finish = () =>
+          resolve(
+            finishedStream(options?.body, {
+              reply: "Hello",
+              handoff_active: false,
+              pending_actions: [],
+            }),
+          );
+      });
+    });
     mount();
     fireEvent.change(screen.getByLabelText("Message your assistant"), {
       target: { value: "Hello" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(signal).toBeDefined());
     cleanup();
     sessionStorage.clear();
-    await act(async () =>
-      finish(
-        new Response(
-          JSON.stringify({
-            reply: "Hello",
-            handoff_active: false,
-            pending_actions: [],
-          }),
-        ),
-      ),
-    );
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish());
     expect(sessionStorage.getItem("assistly.testChat")).toBeNull();
   });
 });
