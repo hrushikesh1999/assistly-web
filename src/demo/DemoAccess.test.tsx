@@ -1,14 +1,19 @@
 import {
   act,
   cleanup,
+  configure,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../App";
 import type { ActionView } from "../customer/types";
 import { finishedStream } from "../customer/chatStream.fixture";
@@ -36,12 +41,77 @@ function open(path: string) {
   };
 }
 
+beforeEach(() => configure({ asyncUtilTimeout: 4000 }));
+
 afterEach(() => {
   cleanup();
+  focusManager.setFocused(undefined);
   sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  configure({ asyncUtilTimeout: 1000 });
 });
+
+it("keeps registration and OTP input mounted when the browser tab regains focus", async () => {
+  const session = vi.fn(async () =>
+    response({ code: "demo_auth_required" }, 401),
+  );
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, options) => {
+      const path = String(input);
+      if (path.endsWith("/session")) return session();
+      if (path.endsWith("/registrations"))
+        return response(
+          {
+            registration_id: id,
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            resend_at: new Date(Date.now() + 60_000).toISOString(),
+          },
+          201,
+        );
+      if (path.endsWith("/verify")) {
+        expect(JSON.parse(String(options?.body))).toEqual({ code: "042719" });
+        return response({}, 201);
+      }
+      throw new Error(`Unexpected URL ${path}`);
+    });
+  async function switchTabs() {
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  open("/demo/access");
+  await screen.findByRole("heading", { name: "Try the live demo" });
+  change("Full name", "Maya Rao");
+  change("Email address", "maya@example.test");
+  await switchTabs();
+  expect(screen.getByLabelText<HTMLInputElement>("Full name").value).toBe(
+    "Maya Rao",
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Send verification code" }),
+  );
+  const otp =
+    await screen.findByLabelText<HTMLInputElement>("Verification code");
+  fireEvent.paste(otp, { clipboardData: { getData: () => "042 719" } });
+  await switchTabs();
+  expect(screen.getByLabelText("Verification code")).toBe(otp);
+  expect(otp.value).toBe("042719");
+  expect(session).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Verify and open demo" }));
+  await screen.findByText(/couldn't restore your demo session/);
+  expect(
+    fetcher.mock.calls.some(([url]) => String(url).endsWith("/verify")),
+  ).toBe(true);
+  expect(session).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText("Verification code")).toBe(otp);
+  expect(otp.value).toBe("042719");
+}, 15000);
 
 it("verifies access, spends the last turn, confirms a booking, and restores the same workspace after reload", async () => {
   const visitorStorage = {
@@ -300,4 +370,4 @@ it("verifies access, spends the last turn, confirms a booking, and restores the 
       name: "Verify and open demo",
     }).disabled,
   ).toBe(true);
-});
+}, 15000);

@@ -147,21 +147,26 @@ export default function Demo({
                 and step in when needed.
               </p>
               <div className="demo-hero-actions">
-                {liveDemo && (
-                  <Link className="demo-primary" to="/demo/access">
-                    {liveDemo === "resume"
-                      ? "Resume Live Demo"
-                      : "Try Live Demo"}{" "}
-                    <ArrowRight size={16} aria-hidden="true" />
-                  </Link>
-                )}
-                <button
-                  className={liveDemo ? "demo-text-link" : "demo-primary"}
-                  type="button"
-                  onClick={playDemo}
-                >
-                  <Play size={16} aria-hidden="true" /> Watch the demo
-                </button>
+                <div className="demo-hero-buttons">
+                  {liveDemo && (
+                    <Link
+                      className="demo-cta demo-cta-primary"
+                      to="/demo/access"
+                    >
+                      {liveDemo === "resume"
+                        ? "Resume Live Demo"
+                        : "Try Live Demo"}
+                      <ArrowRight size={16} aria-hidden="true" />
+                    </Link>
+                  )}
+                  <button
+                    className={`demo-cta ${liveDemo ? "demo-cta-secondary" : "demo-cta-primary"}`}
+                    type="button"
+                    onClick={playDemo}
+                  >
+                    <Play size={16} aria-hidden="true" /> Watch the demo
+                  </button>
+                </div>
                 <a className="demo-text-link" href="#demo-workspace">
                   Explore the workspace{" "}
                   <ArrowDown size={15} aria-hidden="true" />

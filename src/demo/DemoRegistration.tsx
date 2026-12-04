@@ -149,6 +149,14 @@ export default function DemoRegistration({
               onChange={(event) =>
                 setCode(event.target.value.replace(/\D/g, ""))
               }
+              onPaste={(event) => {
+                const pasted = event.clipboardData
+                  .getData("text")
+                  .replace(/[\s-]/g, "");
+                if (!/^\d{6}$/.test(pasted)) return;
+                event.preventDefault();
+                setCode(pasted);
+              }}
             />
           </Field>
         ) : (

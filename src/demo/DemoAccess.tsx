@@ -107,7 +107,9 @@ function ActiveWorkspace({
   const [cache] = useState(
     () =>
       new QueryClient({
-        defaultOptions: { queries: { retry: false } },
+        defaultOptions: {
+          queries: { retry: false, refetchOnWindowFocus: false },
+        },
       }),
   );
   const [logoutError, setLogoutError] = useState<unknown>();
@@ -163,17 +165,31 @@ export default function DemoAccess() {
   const navigate = useNavigate();
   const cache = useQueryClient();
   const showcase = pathname === "/demo" || pathname === "/demo/";
+  const [expiredAt, setExpiredAt] = useState<string>();
+  const [endedId, setEndedId] = useState<string>();
+  const [restart, setRestart] = useState(false);
+  const shouldRefresh = ({
+    state,
+  }: {
+    state: { data?: DemoSession; error: Error | null };
+  }) =>
+    !!state.data &&
+    state.data.business_id !== endedId &&
+    state.data.expires_at !== expiredAt &&
+    Date.parse(state.data.expires_at) > Date.now() &&
+    !(state.error instanceof ApiError && state.error.status === 401) &&
+    demoCode(state.error) !== "demo_disabled";
   const { data, error, isPending, refetch } = useQuery({
     queryKey: sessionQueryKey,
     queryFn: ({ signal }) => demoApi.session(signal),
     staleTime: 0,
     retry: false,
-    refetchInterval: showcase ? false : 15000,
-    refetchOnWindowFocus: true,
+    // Registration stays mounted while the visitor retrieves the code.
+    refetchInterval: (query) =>
+      !showcase && shouldRefresh(query) ? 15000 : false,
+    refetchOnWindowFocus: shouldRefresh,
+    refetchOnReconnect: shouldRefresh,
   });
-  const [expiredAt, setExpiredAt] = useState<string>();
-  const [endedId, setEndedId] = useState<string>();
-  const [restart, setRestart] = useState(false);
   const expiresAt = data?.expires_at;
   const workspaceId = data?.business_id;
   const timeExpired =
@@ -277,14 +293,14 @@ export default function DemoAccess() {
     <AccessCard>
       <DemoRegistration
         onVerified={async () => {
-          await cache.cancelQueries({ queryKey: sessionQueryKey, exact: true });
-          const result = await refetch();
-          if (
-            result.isError ||
-            !result.data ||
-            Date.parse(result.data.expires_at) <= Date.now()
-          )
+          let session: DemoSession;
+          try {
+            session = await demoApi.session();
+          } catch {
             return false;
+          }
+          if (Date.parse(session.expires_at) <= Date.now()) return false;
+          cache.setQueryData(sessionQueryKey, session);
           setRestart(false);
           navigate(
             pathname.startsWith("/demo/dashboard") ? pathname : "/demo/chat",
