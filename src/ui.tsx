@@ -9,7 +9,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 export function Notice({
   children,
   kind = "error",
@@ -238,6 +238,7 @@ export function Confirm({
   );
 }
 export function usePage<T>(path: string) {
+  const api = useWorkspaceApi();
   const [page, setPage] = useState({ path, offset: 0 });
   const offset = page.path === path ? page.offset : 0;
   const setOffset = (fn: (previous: number) => number) =>

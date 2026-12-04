@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { ApiError, json, requestResponse } from "../transport";
+import {
+  ApiError,
+  json,
+  requestResponse,
+  type CredentialedScope,
+} from "../transport";
+import type { PendingChatMessage } from "../types";
+import { readChatBlocks } from "./chatMessages";
 
 const ids = z.object({
   conversation_id: z.string().uuid(),
@@ -40,6 +47,7 @@ const eventSchema = z.discriminatedUnion("type", [
       reply: z.string().nullable(),
       handoff_active: z.boolean(),
       pending_actions: z.array(action),
+      blocks: z.unknown().transform(readChatBlocks),
     }),
   }),
   ids.extend({
@@ -57,6 +65,8 @@ const eventSchema = z.discriminatedUnion("type", [
       "ip_quota",
       "budget_exhausted",
       "verification_required",
+      "stale_action",
+      "invalid_action",
     ]),
     message: z.string(),
     retryable: z.boolean(),
@@ -69,7 +79,7 @@ export type ChatProgress = Extract<
   ChatEvent,
   { type: "message_accepted" | "status" | "text_delta" }
 >;
-type Complete = Extract<ChatEvent, { type: "message_complete" }>;
+export type ChatCompletion = Extract<ChatEvent, { type: "message_complete" }>;
 
 export class ChatStreamError extends ApiError {
   constructor(readonly event: Extract<ChatEvent, { type: "error" }>) {
@@ -107,7 +117,7 @@ async function consume(
   requestId: string,
   signal: AbortSignal,
   onProgress: (event: ChatProgress) => void,
-): Promise<Complete["response"]> {
+): Promise<ChatCompletion> {
   if (
     !response.body ||
     response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
@@ -126,7 +136,7 @@ async function consume(
   let data: string[] = [];
   let messageId: string | undefined;
 
-  function frame(): Complete["response"] | undefined {
+  function frame(): ChatCompletion | undefined {
     const payload = data.join("\n");
     data = [];
     const eventName = name;
@@ -151,7 +161,7 @@ async function consume(
     } else if (!messageId || event.message_id !== messageId) {
       throw interrupted();
     }
-    if (event.type === "message_complete") return event.response;
+    if (event.type === "message_complete") return event;
     onProgress(event);
   }
 
@@ -195,9 +205,10 @@ async function consume(
 
 export async function streamChatMessage(
   session: { conversation_id: string; token: string },
-  pending: { request_id: string; message: string },
+  pending: PendingChatMessage,
   signal: AbortSignal,
   onProgress: (event: ChatProgress) => void,
+  scope?: CredentialedScope,
 ) {
   const send = async () => {
     signal.throwIfAborted();
@@ -207,13 +218,16 @@ export async function streamChatMessage(
         ...json("POST", {
           conversation_id: session.conversation_id,
           request_id: pending.request_id,
-          message: pending.message,
+          ...(pending.selection
+            ? { selection: pending.selection }
+            : { message: pending.message }),
         }),
         headers: { Accept: "text/event-stream" },
         cache: "no-store",
         signal,
       },
       session.token,
+      scope,
     );
     return consume(
       response,

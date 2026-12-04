@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MessagesSquare, RefreshCw } from "lucide-react";
-import { api, json } from "../api";
+import { json } from "../api";
+import { useWorkspaceApi } from "../workspaceApi";
 import { useLabels, useReferences } from "../data";
 import { useMessages } from "../messages";
 import { formatTime } from "../time";
@@ -208,6 +209,7 @@ function Handoff({
   close: () => void;
   saved: () => Promise<void>;
 }) {
+  const api = useWorkspaceApi();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   return (

@@ -29,10 +29,13 @@ export async function api<T>(
     throw error;
   }
 }
-export async function allPages<T>(path: string): Promise<T[]> {
+export async function allPages<T>(
+  path: string,
+  read: <R>(path: string) => Promise<R> = api,
+): Promise<T[]> {
   const rows: T[] = [];
   for (let offset = 0; ; offset += 200) {
-    const page = await api<T[]>(`${path}?limit=200&offset=${offset}`);
+    const page = await read<T[]>(`${path}?limit=200&offset=${offset}`);
     rows.push(...page);
     if (page.length < 200) return rows;
   }

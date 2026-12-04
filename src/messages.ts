@@ -2,14 +2,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Message } from "./types";
 import { readMessagePages } from "./history";
+import { useWorkspaceApi } from "./workspaceApi";
 export async function readMessages(
   id: string,
   customerToken?: string,
   after = 0,
+  read = api,
 ): Promise<Message[]> {
   return readMessagePages(
     (cursor) =>
-      api<Message[]>(
+      read<Message[]>(
         `${customerToken ? "/chat" : ""}/conversations/${id}/messages?after=${cursor}`,
         customerToken ? { cache: "no-store" } : {},
         customerToken ? { customerToken } : "admin",
@@ -26,6 +28,7 @@ export function useMessages(
   enabled = true,
 ) {
   const cache = useQueryClient();
+  const workspaceApi = useWorkspaceApi();
   const key = messageHistoryKey(id, customerToken);
   return useQuery({
     queryKey: key,
@@ -35,6 +38,7 @@ export function useMessages(
         id!,
         customerToken,
         previous.at(-1)?.sequence || 0,
+        customerToken ? api : workspaceApi,
       );
       return [
         ...previous,

@@ -54,7 +54,10 @@ it("decodes fragmented CRLF and UTF-8 frames, comments, and multiple events in o
   const seen = vi.fn();
   await expect(
     streamChatMessage(session, request, new AbortController().signal, seen),
-  ).resolves.toEqual(reply);
+  ).resolves.toMatchObject({
+    assistant_message_id: assistantId,
+    response: reply,
+  });
   expect(seen.mock.calls.map(([event]) => event.delta ?? event.type)).toEqual([
     "message_accepted",
     "Hi ",

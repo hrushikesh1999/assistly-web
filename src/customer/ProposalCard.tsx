@@ -1,7 +1,7 @@
-import { useState } from "react";
 import { CalendarCheck2, CheckCircle2, Clock3 } from "lucide-react";
 import { formatTime } from "../time";
 import type { ActionView } from "./types";
+import { BookingConfirmationForm, type BookingDetails } from "./BookingFields";
 
 export default function ProposalCard({
   action,
@@ -23,10 +23,9 @@ export default function ProposalCard({
   busy: boolean;
   disabled: boolean;
   uncertain: boolean;
-  onConfirm: (patientName?: string) => void;
+  onConfirm: (booking?: BookingDetails) => void;
   onCheck: () => void;
 }) {
-  const [patientName, setPatientName] = useState("");
   const isBooking = action.kind === "book";
   const expired =
     action.status === "expired" || Date.parse(action.expires_at) <= now;
@@ -135,31 +134,29 @@ export default function ProposalCard({
             <Clock3 size={13} /> Expires in {minutes}{" "}
             {minutes === 1 ? "minute" : "minutes"}
           </p>
-          {isBooking && (
-            <label className="proposal-patient-name">
-              Patient name
-              <input
-                autoComplete="name"
-                maxLength={200}
-                value={patientName}
-                disabled={busy}
-                onChange={(event) => setPatientName(event.target.value)}
-              />
-            </label>
-          )}
-          <button
-            className={action.kind === "cancel" ? "danger" : "primary"}
-            disabled={disabled || busy || (isBooking && !patientName.trim())}
-            onClick={() => onConfirm(isBooking ? patientName.trim() : undefined)}
-          >
-            {action.kind === "book"
-              ? "Confirm booking"
-              : action.kind === "reschedule"
+          {!isBooking && (
+            <button
+              className={action.kind === "cancel" ? "danger" : "primary"}
+              disabled={disabled || busy}
+              onClick={() => onConfirm()}
+            >
+              {action.kind === "reschedule"
                 ? "Confirm new time"
                 : "Confirm cancellation"}
-          </button>
-          <small>Only this button applies the change.</small>
+            </button>
+          )}
         </>
+      )}
+      {isBooking && !confirmed && !expired && (
+        <div hidden={uncertain}>
+          <BookingConfirmationForm
+            disabled={disabled || busy || uncertain}
+            onConfirm={onConfirm}
+          />
+        </div>
+      )}
+      {!confirmed && !expired && !uncertain && (
+        <small>Only this button applies the change.</small>
       )}
     </article>
   );

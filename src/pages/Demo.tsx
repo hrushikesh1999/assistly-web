@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   ArrowDown,
   ArrowLeft,
@@ -92,7 +93,11 @@ const capabilities = [
   },
 ];
 
-export default function Demo() {
+export default function Demo({
+  liveDemo,
+}: {
+  liveDemo: false | "start" | "resume";
+}) {
   const [index, setIndex] = useState(0);
   const player = useRef<HTMLVideoElement>(null);
   const example = examples[index];
@@ -142,8 +147,16 @@ export default function Demo() {
                 and step in when needed.
               </p>
               <div className="demo-hero-actions">
+                {liveDemo && (
+                  <Link className="demo-primary" to="/demo/access">
+                    {liveDemo === "resume"
+                      ? "Resume Live Demo"
+                      : "Try Live Demo"}{" "}
+                    <ArrowRight size={16} aria-hidden="true" />
+                  </Link>
+                )}
                 <button
-                  className="demo-primary"
+                  className={liveDemo ? "demo-text-link" : "demo-primary"}
                   type="button"
                   onClick={playDemo}
                 >

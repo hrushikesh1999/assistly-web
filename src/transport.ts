@@ -15,11 +15,16 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
+export type CredentialedScope = {
+  baseUrl: string;
+  onError?: (error: ApiError) => void;
+};
 // Authentication is explicit: shared transport never reads browser storage.
 export async function requestResponse(
   path: string,
   options: RequestInit = {},
   token?: string,
+  scope?: CredentialedScope,
 ): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.delete("Authorization");
@@ -28,7 +33,11 @@ export async function requestResponse(
     headers.set("Content-Type", "application/json");
   let response: Response;
   try {
-    response = await fetch(`${API_URL}${path}`, { ...options, headers });
+    response = await fetch(`${scope?.baseUrl ?? API_URL}${path}`, {
+      ...options,
+      ...(scope && { credentials: "include", cache: "no-store" }),
+      headers,
+    });
   } catch (error) {
     if (options.signal?.aborted) throw error;
     throw new ApiError(
@@ -58,7 +67,9 @@ export async function requestResponse(
     } catch {
       /* Keep the generic message when the response is not JSON. */
     }
-    throw new ApiError(response.status, message, metadata);
+    const error = new ApiError(response.status, message, metadata);
+    if (!options.signal?.aborted) scope?.onError?.(error);
+    throw error;
   }
   return response;
 }
@@ -67,8 +78,9 @@ export async function request<T>(
   path: string,
   options: RequestInit = {},
   token?: string,
+  scope?: CredentialedScope,
 ): Promise<T> {
-  const response = await requestResponse(path, options, token);
+  const response = await requestResponse(path, options, token, scope);
   return response.status === 204
     ? (undefined as T)
     : (response.json() as Promise<T>);

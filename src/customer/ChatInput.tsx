@@ -35,7 +35,7 @@ export default function ChatInput({
         onChange={(event) =>
           setDraft(Array.from(event.target.value).slice(0, maxLength).join(""))
         }
-        rows={2}
+        rows={1}
         maxLength={maxLength * 2}
         required
         disabled={disabled}

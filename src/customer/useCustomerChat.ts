@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../transport";
-import type { Message } from "../types";
-import { customerApi } from "./api";
+import type { ChatSelection, Message } from "../types";
+import { customerApi as publicCustomerApi, makeCustomerApi } from "./api";
+import { useDemoWorkspace } from "../demo/context";
 import { streamChatMessage } from "./chatStream";
 import {
   canEditRejectedMessage,
@@ -11,16 +12,19 @@ import {
   expiredChat,
   messageLength,
   rejectedBeforeConfirmation,
+  rejectedChatChoice,
   useChatAccess,
 } from "./chatAccess";
 import { useChatReplies } from "./useChatReplies";
 import { useChatStream } from "./useChatStream";
 import {
   loadCustomerSession,
+  demoChatSessionKey,
   storeCustomerSession,
   type CustomerSession,
 } from "./session";
 import type { ActionView, ConversationSnapshot } from "./types";
+import type { BookingDetails } from "./BookingFields";
 
 function isConversationBusy(error: unknown) {
   return (
@@ -32,8 +36,18 @@ function isConversationBusy(error: unknown) {
 
 export function useCustomerChat() {
   const cache = useQueryClient();
-  const [session, setSession] = useState<CustomerSession | null>(
-    loadCustomerSession,
+  const demo = useDemoWorkspace();
+  const scope = demo?.scope;
+  const customerApi = useMemo(
+    () => (scope ? makeCustomerApi(scope) : publicCustomerApi),
+    [scope],
+  );
+  const storageKey = demo
+    ? demoChatSessionKey(demo.session.business_id)
+    : undefined;
+  const turnsExhausted = demo?.session.messages_remaining === 0;
+  const [session, setSession] = useState<CustomerSession | null>(() =>
+    loadCustomerSession(storageKey),
   );
   const sessionRef = useRef(session);
   const mounted = useRef(true);
@@ -47,7 +61,7 @@ export function useCustomerChat() {
   const [optimistic, setOptimistic] =
     useState<CustomerSession["pendingMessage"]>();
   const stream = useChatStream();
-  const access = useChatAccess();
+  const access = useChatAccess(demo ? customerApi : undefined);
   const maxLength = chatMessageLimit();
   const config = useQuery({
     queryKey: ["public-chat", "config"],
@@ -108,7 +122,7 @@ export function useCustomerChat() {
   const persist = (value: CustomerSession | null) => {
     if (!mounted.current) return;
     // Persist first: if storage is unavailable, do not begin a write we cannot recover.
-    storeCustomerSession(value);
+    storeCustomerSession(value, storageKey);
     sessionRef.current = value;
     setSession(value);
   };
@@ -168,11 +182,16 @@ export function useCustomerChat() {
       );
     return action;
   };
-  const send = async (retry = false) => {
+  const send = async (
+    retry = false,
+    choice?: { selection: ChatSelection; label: string },
+  ) => {
     if (
       !config.data ||
+      (!retry && turnsExhausted) ||
       (!!sessionRef.current && expiredChat(error)) ||
       access.retryAt ||
+      (choice && (!sessionRef.current || snapshot.data?.handoff_active)) ||
       (!sessionRef.current && !access.ready) ||
       !acquire("message")
     )
@@ -182,7 +201,8 @@ export function useCustomerChat() {
       ? (current?.pendingMessage ?? optimistic)
       : {
           request_id: crypto.randomUUID(),
-          message: draft.trim(),
+          message: choice?.label ?? draft.trim(),
+          selection: choice?.selection,
           created_at: new Date().toISOString(),
           after_sequence: history.data?.at(-1)?.sequence ?? 0,
         };
@@ -195,7 +215,7 @@ export function useCustomerChat() {
       release();
       return;
     }
-    if (messageLength(pending.message) > maxLength) {
+    if (!pending.selection && messageLength(pending.message) > maxLength) {
       try {
         if (current) persist({ ...current, pendingMessage: undefined });
         setOptimistic(undefined);
@@ -213,7 +233,7 @@ export function useCustomerChat() {
       return;
     }
     setOptimistic(pending);
-    if (!retry) setDraft("");
+    if (!retry && !pending.selection) setDraft("");
     const turn = stream.start(
       pending.request_id,
       !snapshot.data?.handoff_active,
@@ -233,7 +253,7 @@ export function useCustomerChat() {
         queryKey: historyQuery.queryKey,
         exact: true,
       });
-      const response = await streamChatMessage(
+      const completion = await streamChatMessage(
         activeSession,
         pending,
         turn.signal,
@@ -249,11 +269,12 @@ export function useCustomerChat() {
             });
           turn.onProgress(event);
         },
+        scope,
       );
       if (!turn.isCurrent()) return;
       const next = { ...sessionRef.current!, pendingMessage: undefined };
       persist(next);
-      replies.acknowledge(pending, response.reply);
+      replies.acknowledge(pending, completion);
       setOptimistic(undefined);
       turn.complete();
       const saved = await Promise.allSettled([
@@ -262,8 +283,10 @@ export function useCustomerChat() {
       ]);
       if (!turn.isCurrent()) return;
       if (saved[0].status === "rejected") setError(saved[0].reason);
+      const { response } = completion;
       if (
         !response.reply?.trim() &&
+        !response.blocks.length &&
         !response.handoff_active &&
         !response.pending_actions.length
       )
@@ -279,10 +302,14 @@ export function useCustomerChat() {
         setError(err);
         access.recordRejection(err);
         const saved = sessionRef.current;
-        if (canEditRejectedMessage(err)) {
+        const rejectedOffer = rejectedChatChoice(err)
+          ? pending.selection?.assistant_message_id
+          : undefined;
+        if (rejectedOffer || canEditRejectedMessage(err)) {
           if (saved) persist({ ...saved, pendingMessage: undefined });
           setOptimistic(undefined);
-          setDraft((value) => value || pending.message);
+          if (rejectedOffer) replies.retireOffer(rejectedOffer);
+          if (!pending.selection) setDraft((value) => value || pending.message);
           turn.complete();
         } else if (
           err instanceof ApiError &&
@@ -295,6 +322,7 @@ export function useCustomerChat() {
           });
       }
     } finally {
+      demo?.refresh();
       if (turn.isCurrent()) {
         turn.release();
         release();
@@ -312,10 +340,11 @@ export function useCustomerChat() {
       release();
     }
   };
-  const confirm = async (action: ActionView, patientName?: string) => {
+  const confirm = async (action: ActionView, booking?: BookingDetails) => {
     const current = sessionRef.current;
     if (
       !current ||
+      (action.kind === "book" && !booking) ||
       expiredChat(error) ||
       access.retryAt ||
       current.pendingMessage ||
@@ -350,7 +379,11 @@ export function useCustomerChat() {
         ],
       };
       persist(uncertain);
-      await customerApi.confirm(uncertain, action.id, patientName);
+      await customerApi.confirm(
+        uncertain,
+        action.id,
+        action.kind === "book" ? booking : undefined,
+      );
       if (!mounted.current) return;
       reconcile(uncertain, await refresh(uncertain), action.id);
     } catch (err) {
@@ -367,7 +400,11 @@ export function useCustomerChat() {
         });
       }
       access.recordRejection(err);
-      setError(err);
+      setError(
+        err instanceof ApiError && err.status === 422
+          ? new Error(err.message)
+          : err,
+      );
     } finally {
       release();
     }
@@ -402,6 +439,8 @@ export function useCustomerChat() {
     snapshot,
     history,
     previews: replies.previews,
+    formOwners: replies.formOwners,
+    unavailableOffer: replies.unavailableOffer,
     busy,
     pending: session?.pendingMessage ?? optimistic,
     stream: stream.view,
@@ -410,11 +449,14 @@ export function useCustomerChat() {
     invalidSession,
     verification: session ? undefined : access.widget,
     writeBlocked: !!access.retryAt || (!session && !access.ready),
+    turnsExhausted,
     maxLength,
     notice,
     draft,
     setDraft,
     send,
+    choose: (selection: ChatSelection, label: string) =>
+      send(false, { selection, label }),
     confirm,
     checkAction,
     reset,

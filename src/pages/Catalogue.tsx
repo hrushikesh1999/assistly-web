@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2, Clock3, Pencil } from "lucide-react";
-import { api, json } from "../api";
+import { json } from "../api";
+import { useWorkspaceApi } from "../workspaceApi";
 import { useLabels, useReferences } from "../data";
 import { formatTime, localISO } from "../time";
 import type { Exception, Hours, Provider, Service } from "../types";
@@ -140,6 +141,7 @@ function CatalogueForm({
   record?: Service | Provider;
   close: () => void;
 }) {
+  const api = useWorkspaceApi();
   const cache = useQueryClient();
   const refs = useReferences();
   const labels = useLabels();
@@ -283,6 +285,7 @@ function Schedule({
   provider: Provider;
   close: () => void;
 }) {
+  const api = useWorkspaceApi();
   const hours = useQuery({
     queryKey: ["hours", provider.id],
     queryFn: () => api<Hours[]>(`/providers/${provider.id}/hours`),
@@ -318,6 +321,7 @@ function HoursForm({
   provider: Provider;
   initial: Hours[];
 }) {
+  const api = useWorkspaceApi();
   const cache = useQueryClient();
   const [rows, setRows] = useState<Hours[]>(initial);
   const [busy, setBusy] = useState(false);
@@ -455,6 +459,7 @@ function Exceptions({
   rows: Exception[];
   loading: boolean;
 }) {
+  const api = useWorkspaceApi();
   const { zone } = useLabels();
   const cache = useQueryClient();
   const [remove, setRemove] = useState<Exception | null>(null);

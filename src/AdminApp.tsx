@@ -20,6 +20,7 @@ import {
 import { adminToken, api, CHAT_KEY, json, setAdminToken } from "./api";
 import { useBusiness, useLabels } from "./data";
 import { ErrorNotice, Field, Loading, Notice, Submit } from "./ui";
+import { useDemoWorkspace } from "./demo/context";
 const BusinessPage = lazy(() => import("./pages/Business"));
 const Catalogue = lazy(() => import("./pages/Catalogue"));
 const Appointments = lazy(() => import("./pages/Appointments"));
@@ -162,7 +163,9 @@ export default function AdminApp() {
     </Suspense>
   );
 }
-function Workspace({ logout }: { logout: () => void }) {
+export function Workspace({ logout }: { logout: () => void }) {
+  const demo = useDemoWorkspace();
+  const base = demo ? "/demo/dashboard" : "";
   const business = useBusiness();
   const labels = useLabels();
   const [mobile, setMobile] = useState(false);
@@ -256,23 +259,25 @@ function Workspace({ logout }: { logout: () => void }) {
         </div>
         <div className="nav-label">MANAGE</div>
         <nav aria-label="Workspace">
-          {links.map(([path, Icon, title]) => (
-            <NavLink
-              key={path}
-              to={path}
-              className={({ isActive }) =>
-                `${isActive ? "active" : ""} ${path === "/test-chat" ? "nav-group-separator" : ""}`
-              }
-              onClick={() => setMobile(false)}
-            >
-              <Icon size={19} />
-              <span>{title}</span>
-            </NavLink>
-          ))}
+          {links
+            .filter(([path]) => !demo || path !== "/test-chat")
+            .map(([path, Icon, title]) => (
+              <NavLink
+                key={path}
+                to={base + path}
+                className={({ isActive }) =>
+                  `${isActive ? "active" : ""} ${path === "/test-chat" ? "nav-group-separator" : ""}`
+                }
+                onClick={() => setMobile(false)}
+              >
+                <Icon size={19} />
+                <span>{title}</span>
+              </NavLink>
+            ))}
         </nav>
         <div className="sidebar-bottom">
           <button className="logout" onClick={logout}>
-            <LogOut size={18} /> Sign out
+            <LogOut size={18} /> {demo ? "End demo" : "Sign out"}
           </button>
         </div>
       </aside>
@@ -305,8 +310,11 @@ function Workspace({ logout }: { logout: () => void }) {
             <Route path="/contacts" element={<Contacts />} />
             <Route path="/knowledge" element={<Knowledge />} />
             <Route path="/conversations" element={<Conversations />} />
-            <Route path="/test-chat" element={<TestChat />} />
-            <Route path="*" element={<Navigate replace to="/appointments" />} />
+            {!demo && <Route path="/test-chat" element={<TestChat />} />}
+            <Route
+              path="*"
+              element={<Navigate replace to={base + "/appointments"} />}
+            />
           </Routes>
         </main>
       </div>

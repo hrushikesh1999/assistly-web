@@ -45,9 +45,10 @@ export function sse(
 export function finishedStream(
   body: BodyInit | null | undefined,
   response: unknown,
+  replyId = assistantId,
 ) {
   return sse(body, (emit) => {
     emit("message_accepted", { replayed: false });
-    emit("message_complete", { assistant_message_id: assistantId, response });
+    emit("message_complete", { assistant_message_id: replyId, response });
   });
 }

@@ -24,6 +24,29 @@ import { assistantId, finishedStream, sse } from "./chatStream.fixture";
 
 const cid = "11111111-1111-4111-8111-111111111111";
 const aid = "22222222-2222-4222-8222-222222222222";
+const bookedReplyId = "33333333-3333-4333-8333-333333333333";
+const choices = {
+  type: "choices",
+  options: [
+    { action_id: "44444444-4444-4444-8444-444444444444", label: "9:00 AM" },
+    { action_id: "55555555-5555-4555-8555-555555555555", label: "9:30 AM" },
+  ],
+};
+const offerRow: Message = {
+  message_id: assistantId,
+  sequence: 2,
+  role: "ai",
+  content: "Legacy availability reply.",
+  blocks: [
+    { type: "text", text: "Here are the available times." },
+    choices,
+    { type: "text", text: "Choose a time to review it." },
+  ],
+};
+const selection = {
+  assistant_message_id: assistantId,
+  action_id: choices.options[0].action_id,
+};
 const config: ChatConfig = {
   name: "Sample Care Clinic",
   timezone: "Asia/Kolkata",
@@ -89,6 +112,7 @@ function server(initial?: ActionView) {
     sends: [] as string[],
     confirmations: 0,
     confirmationBody: undefined as unknown,
+    rejectPhoneOnce: false,
     busyMessage: false,
     failMessage: false,
     invalid: false,
@@ -173,6 +197,13 @@ function server(initial?: ActionView) {
           ? JSON.parse(String(options.body))
           : undefined;
         if (state.finishConfirm) await state.finishConfirm();
+        if (state.rejectPhoneOnce) {
+          state.rejectPhoneOnce = false;
+          return response(
+            { detail: "Enter a valid mobile number.", code: "invalid_request" },
+            422,
+          );
+        }
         state.snapshot = {
           ...state.snapshot,
           pending_actions: [],
@@ -234,6 +265,34 @@ afterEach(() => {
 });
 
 describe("public customer chat", () => {
+  it("expands in place and keeps the draft when dismissed", async () => {
+    server();
+    const { container } = mount();
+    const heading = await screen.findByRole("heading", {
+      name: "How can we help you today?",
+    });
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Your message",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(heading);
+    const expanded = screen.getByRole("dialog", {
+      name: "Expanded customer chat",
+    });
+    fireEvent.change(input, { target: { value: "What are your hours?" } });
+    fireEvent.click(container.querySelector(".customer-chat-backdrop")!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(input.value).toBe("What are your hours?");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Expand chat" }),
+    );
+    fireEvent.focus(input);
+    expect(screen.getByRole("dialog")).toBe(expanded);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(input.value).toBe("What are your hours?");
+  });
+
   function installWidget() {
     vi.stubEnv("VITE_TURNSTILE_ENABLED", "true");
     vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "public-test-site-key");
@@ -706,12 +765,480 @@ describe("public customer chat", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Patient name" }), {
       target: { value: "Demo Customer" },
     });
+    fireEvent.change(screen.getByLabelText("Mobile number"), {
+      target: { value: "9876501234" },
+    });
     await waitFor(() =>
       expect((confirm as HTMLButtonElement).disabled).toBe(false),
     );
     fireEvent.click(confirm);
     await waitFor(() => expect(state.confirmations).toBe(1));
   });
+  it("shows final slot blocks, submits one selection, then restores the confirmed booking and selected slot on reload", async () => {
+    const { state } = server();
+    const question = "What times are available?";
+    const finishOffer = deferred();
+    const finishSelection = deferred();
+    state.stream = (body) =>
+      sse(body, async (emit) => {
+        const request = JSON.parse(String(body));
+        emit("message_accepted", { replayed: false });
+        if (request.message) {
+          emit("text_delta", { delta: "Checking the calendar." });
+          await finishOffer.promise;
+          emit("message_complete", {
+            assistant_message_id: assistantId,
+            response: {
+              reply: offerRow.content,
+              blocks: offerRow.blocks,
+              handoff_active: false,
+              pending_actions: [],
+            },
+          });
+        } else {
+          await finishSelection.promise;
+          state.messages = [
+            { sequence: 1, role: "human", content: question },
+            offerRow,
+            { sequence: 3, role: "human", content: "9:00 AM", selection },
+            {
+              sequence: 4,
+              role: "ai",
+              message_id: bookedReplyId,
+              content: "Please review the booking.",
+            },
+          ];
+          state.snapshot.actions = [proposal];
+          state.snapshot.pending_actions = [proposal];
+          emit("message_complete", {
+            assistant_message_id: bookedReplyId,
+            response: {
+              reply: "Please review the booking.",
+              handoff_active: false,
+              pending_actions: [proposal],
+            },
+          });
+        }
+      });
+    const view = mount();
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "Your message" }),
+      {
+        target: { value: question },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Checking the calendar.");
+    expect(
+      screen.queryByRole("group", { name: "Available options" }),
+    ).toBeNull();
+    await act(async () => finishOffer.resolve());
+    const slot = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "9:00 AM",
+    });
+    await waitFor(() => expect(slot.disabled).toBe(false));
+    expect(screen.queryByText("Checking the calendar.")).toBeNull();
+    expect(screen.queryByText(offerRow.content)).toBeNull();
+    const log = screen.getByRole("log");
+    expect(
+      Array.from(
+        log.querySelectorAll(".customer-message-blocks > *"),
+        (element) => element.textContent,
+      ),
+    ).toEqual([
+      "Here are the available times.",
+      "9:00 AM9:30 AM",
+      "Choose a time to review it.",
+    ]);
+    fireEvent.click(slot);
+    fireEvent.click(screen.getByRole("button", { name: "9:30 AM" }));
+    await waitFor(() => expect(state.sends).toHaveLength(2));
+    expect(JSON.parse(state.sends[0])).toEqual({
+      conversation_id: cid,
+      request_id: expect.any(String),
+      message: question,
+    });
+    expect(JSON.parse(state.sends[1])).toEqual({
+      conversation_id: cid,
+      request_id: expect.any(String),
+      selection,
+    });
+    expect(slot.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      log.querySelectorAll(".from-customer .message-text")[1].textContent,
+    ).toBe("9:00 AM");
+    expect(state.confirmations).toBe(0);
+    await act(async () => finishSelection.resolve());
+    const confirm = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Confirm booking",
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Patient name" }), {
+      target: { value: "Demo Customer" },
+    });
+    fireEvent.change(screen.getByLabelText("Mobile number"), {
+      target: { value: "9876501234" },
+    });
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    await screen.findAllByText("Booking confirmed");
+    expect(state.confirmations).toBe(1);
+    view.unmount();
+    mount();
+    await screen.findAllByText("Booking confirmed");
+    const restored = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "9:00 AM",
+      pressed: true,
+    });
+    expect(restored.disabled).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "9:30 AM" })
+        .disabled,
+    ).toBe(true);
+    expect(
+      Array.from(
+        screen
+          .getByRole("log")
+          .querySelectorAll(".from-customer .message-text"),
+        (element) => element.textContent,
+      ),
+    ).toEqual([question, "9:00 AM"]);
+  });
+  it("retries a persisted selection with the same request ID and renders a fresh offer", async () => {
+    savedSession();
+    const { state } = server();
+    state.messages = [offerRow];
+    state.failMessage = true;
+    const view = mount();
+    fireEvent.click(await screen.findByRole("button", { name: "9:00 AM" }));
+    await screen.findByRole("button", { name: "Retry selection" });
+    view.unmount();
+    const freshOffer = {
+      sequence: 4,
+      role: "ai",
+      message_id: bookedReplyId,
+      content: "Here is another time.",
+      blocks: [
+        {
+          type: "choices",
+          options: [{ ...choices.options[1], label: "10:00 AM" }],
+        },
+      ],
+    };
+    state.stream = (body) =>
+      sse(body, (emit) => {
+        state.messages.push(
+          { sequence: 3, role: "human", content: "9:00 AM", selection },
+          freshOffer,
+        );
+        emit("message_accepted", { replayed: false });
+        emit("message_complete", {
+          assistant_message_id: bookedReplyId,
+          response: {
+            reply: null,
+            blocks: freshOffer.blocks,
+            handoff_active: false,
+            pending_actions: [],
+          },
+        });
+      });
+    mount();
+    const retry = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Retry selection",
+    });
+    await waitFor(() => expect(retry.disabled).toBe(false));
+    fireEvent.click(retry);
+    const slot = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "10:00 AM",
+    });
+    await waitFor(() => expect(slot.disabled).toBe(false));
+    expect(state.sends).toEqual([state.sends[0], state.sends[0]]);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "9:00 AM",
+        pressed: true,
+      }).disabled,
+    ).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it("selects a doctor and a grouped time, confirms inline, and restores the receipt and selections", async () => {
+    savedSession();
+    const { state } = server();
+    const doctor = { action_id: crypto.randomUUID(), label: "Dr. Demo" };
+    const groupsId = crypto.randomUUID();
+    state.messages = [
+      {
+        sequence: 1,
+        role: "ai",
+        message_id: assistantId,
+        content: "Choose a doctor.",
+        blocks: [
+          {
+            type: "list",
+            items: [
+              {
+                title: doctor.label,
+                description: "General consultation",
+                action: doctor,
+              },
+              { title: "Reception" },
+            ],
+          },
+        ],
+      },
+    ];
+    const form = {
+      type: "form",
+      proposal_id: aid,
+      submit_action: "confirm_proposal",
+      submit_label: "Confirm booking",
+      fields: [
+        {
+          name: "patient_name",
+          label: "Patient name",
+          type: "text",
+          required: true,
+          max_length: 200,
+        },
+        {
+          name: "patient_phone",
+          label: "Mobile number",
+          type: "tel",
+          required: true,
+          max_length: 32,
+          help_text: "The clinic may call you about this appointment.",
+        },
+      ],
+    };
+    const summary = {
+      type: "summary",
+      proposal_id: aid,
+      title: "Review booking",
+      fields: [{ label: "Provider", value: doctor.label }],
+    };
+    state.stream = (body) =>
+      sse(body, (emit) => {
+        const request = JSON.parse(String(body));
+        const first = state.sends.length === 1;
+        expect(request.selection).toEqual(
+          first
+            ? { assistant_message_id: assistantId, action_id: doctor.action_id }
+            : {
+                assistant_message_id: groupsId,
+                action_id: choices.options[0].action_id,
+              },
+        );
+        const id = first ? groupsId : bookedReplyId;
+        const blocks = first
+          ? [
+              { ...choices, heading: "Morning" },
+              {
+                type: "choices",
+                heading: "Afternoon",
+                options: [{ action_id: crypto.randomUUID(), label: "2:00 PM" }],
+              },
+            ]
+          : [summary, form, form];
+        state.messages.push(
+          {
+            sequence: state.messages.length + 1,
+            role: "human",
+            content: first ? doctor.label : "9:00 AM",
+            selection: request.selection,
+          },
+          {
+            sequence: state.messages.length + 2,
+            role: "ai",
+            message_id: id,
+            content: "",
+            blocks,
+          },
+        );
+        if (!first) {
+          state.snapshot.actions = [proposal];
+          state.snapshot.pending_actions = [proposal];
+        }
+        emit("message_accepted", { replayed: false });
+        emit("message_complete", {
+          assistant_message_id: id,
+          response: {
+            reply: null,
+            handoff_active: false,
+            pending_actions: state.snapshot.pending_actions,
+            blocks,
+          },
+        });
+      });
+    const view = mount();
+    const clickWhenReady = async (name: string | RegExp) => {
+      await waitFor(() =>
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+        ).toBe(false),
+      );
+      fireEvent.click(screen.getByRole("button", { name }));
+    };
+    await clickWhenReady(/Dr\. Demo/);
+    await screen.findByRole("group", { name: "Afternoon" });
+    expect(
+      screen
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label")),
+    ).toEqual(["Morning", "Afternoon"]);
+    await clickWhenReady("9:00 AM");
+    await screen.findByRole("heading", { name: "Review booking" });
+    expect(
+      screen.getAllByRole("button", { name: "Confirm booking" }),
+    ).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText("Patient name"), {
+      target: { value: " Demo Customer " },
+    });
+    const phone = screen.getByLabelText<HTMLInputElement>("Mobile number");
+    expect(phone.type).toBe("tel");
+    expect(phone.autocomplete).toBe("tel");
+    expect(
+      screen.getByText("The clinic may call you about this appointment."),
+    ).toBeDefined();
+    await waitFor(() => expect(phone.disabled).toBe(false));
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Confirm booking" })
+        .disabled,
+    ).toBe(true);
+    fireEvent.change(phone, { target: { value: "1234567890" } });
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Confirm booking" })
+        .disabled,
+    ).toBe(true);
+    fireEvent.change(phone, { target: { value: "+1 (202) 555-0148" } });
+    state.rejectPhoneOnce = true;
+    await clickWhenReady("Confirm booking");
+    await screen.findByText("Enter a valid mobile number.");
+    expect(phone.value).toBe("+1 (202) 555-0148");
+    expect(screen.getByLabelText<HTMLInputElement>("Patient name").value).toBe(
+      " Demo Customer ",
+    );
+    expect(state.confirmationBody).toEqual({
+      patient_name: "Demo Customer",
+      patient_phone: "+1 (202) 555-0148",
+    });
+    fireEvent.change(phone, { target: { value: "9876501234" } });
+    state.finishConfirm = async () => {
+      state.messages.push({
+        sequence: 6,
+        role: "ai",
+        message_id: crypto.randomUUID(),
+        content: "Saved",
+        blocks: [
+          { ...summary, proposal_id: null, title: "Appointment booked" },
+        ],
+      });
+    };
+    await clickWhenReady("Confirm booking");
+    await screen.findByRole("heading", { name: "Appointment booked" });
+    expect(state.confirmationBody).toEqual({
+      patient_name: "Demo Customer",
+      patient_phone: "9876501234",
+    });
+    view.unmount();
+    mount();
+    await screen.findByRole("heading", { name: "Appointment booked" });
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: /Dr\. Demo/,
+        pressed: true,
+      }).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "9:00 AM",
+        pressed: true,
+      }).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Confirm booking" })
+        .disabled,
+    ).toBe(true);
+    expect(state.confirmations).toBe(2);
+  });
+  it.each(["reschedule", "cancel"] as const)(
+    "confirms an inline %s form without a body",
+    async (kind) => {
+      savedSession();
+      const { state } = server({ ...proposal, kind });
+      state.messages = [
+        {
+          sequence: 1,
+          role: "ai",
+          content: "",
+          blocks: [
+            {
+              type: "form",
+              proposal_id: aid,
+              submit_action: "confirm_proposal",
+              submit_label: "Apply change",
+              fields: [],
+            },
+          ],
+        },
+      ];
+      mount();
+      const button = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Apply change",
+      });
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(state.confirmations).toBe(1));
+      expect(state.confirmationBody).toBeUndefined();
+    },
+  );
+  it.each(["stale_action", "invalid_action"])(
+    "recovers from %s and permits another typed message",
+    async (code) => {
+      savedSession();
+      const { state } = server();
+      state.messages = [offerRow];
+      state.stream = (body) =>
+        sse(body, (emit) =>
+          emit("error", {
+            code,
+            message_id: null,
+            message: "Internal error detail",
+            retryable: false,
+          }),
+        );
+      mount();
+      fireEvent.click(await screen.findByRole("button", { name: "9:00 AM" }));
+      await screen.findByText(
+        code === "stale_action"
+          ? "That option expired. Ask for available times again."
+          : "That option is unavailable. Ask for available times again.",
+      );
+      expect(
+        screen.queryByRole("button", { name: "Retry selection" }),
+      ).toBeNull();
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "9:00 AM" })
+          .disabled,
+      ).toBe(true);
+      state.stream = (body) =>
+        finishedStream(
+          body,
+          {
+            reply: "Please give me another date.",
+            blocks: [{ type: "list", items: [] }],
+            handoff_active: false,
+            pending_actions: [],
+          },
+          bookedReplyId,
+        );
+      fireEvent.change(screen.getByRole("textbox", { name: "Your message" }), {
+        target: { value: "What times are available now?" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+      await screen.findByText("Please give me another date.");
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
   it.each(["stop", "network error"] as const)(
     "keeps a partial response after %s and retries with the same request",
     async (failure) => {
@@ -795,11 +1322,7 @@ describe("public customer chat", () => {
     state.messages = [
       { sequence: 1, role: "human", content: "Please book a consultation." },
     ];
-    let resolve: () => void = () => {};
-    state.finishConfirm = () =>
-      new Promise<void>((r) => {
-        resolve = r;
-      });
+    state.rejectPhoneOnce = true;
     mount();
     await screen.findByText("Please book a consultation.");
     const button = await screen.findByRole("button", {
@@ -812,10 +1335,30 @@ describe("public customer chat", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Patient name" }), {
       target: { value: " Maya Demo " },
     });
+    fireEvent.change(screen.getByLabelText("Mobile number"), {
+      target: { value: "9876501234" },
+    });
+    fireEvent.click(button);
+    await screen.findByText("Enter a valid mobile number.");
+    expect(screen.getByLabelText<HTMLInputElement>("Patient name").value).toBe(
+      " Maya Demo ",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("Mobile number").value).toBe(
+      "9876501234",
+    );
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    let resolve: () => void = () => {};
+    state.finishConfirm = () =>
+      new Promise<void>((r) => {
+        resolve = r;
+      });
     fireEvent.click(button);
     fireEvent.click(button);
-    await waitFor(() => expect(state.confirmations).toBe(1));
-    expect(state.confirmationBody).toEqual({ patient_name: "Maya Demo" });
+    await waitFor(() => expect(state.confirmations).toBe(2));
+    expect(state.confirmationBody).toEqual({
+      patient_name: "Maya Demo",
+      patient_phone: "9876501234",
+    });
     await act(async () => resolve());
     await screen.findAllByText("Booking confirmed");
   });
@@ -830,6 +1373,9 @@ describe("public customer chat", () => {
         target: { value: "Maya Demo" },
       },
     );
+    fireEvent.change(screen.getByLabelText("Mobile number"), {
+      target: { value: "9876501234" },
+    });
     fireEvent.click(
       await screen.findByRole("button", { name: "Confirm booking" }),
     );

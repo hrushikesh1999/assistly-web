@@ -6,7 +6,7 @@ import {
   RotateCcw,
   MessageCircle,
 } from "lucide-react";
-import { allPages, api, ApiError, json } from "../api";
+import { allPages, ApiError } from "../api";
 import {
   canConfirm,
   confirmedMessage,
@@ -19,6 +19,7 @@ import { messageHistoryKey, readMessages, useMessages } from "../messages";
 import { formatTime } from "../time";
 import type {
   Appointment,
+  ChatSelection,
   ChatSession,
   Conversation,
   PendingAction,
@@ -34,6 +35,11 @@ import {
   Submit,
 } from "../ui";
 import ChatInput from "../customer/ChatInput";
+import {
+  BookingConfirmationForm,
+  type BookingDetails,
+} from "../customer/BookingFields";
+import ReplyRetry from "../customer/ReplyRetry";
 import ChatVerification from "../customer/ChatVerification";
 import { streamChatMessage } from "../customer/chatStream";
 import {
@@ -43,12 +49,27 @@ import {
   expiredChat,
   messageLength,
   rejectedBeforeConfirmation,
+  rejectedChatChoice,
   useChatAccess,
 } from "../customer/chatAccess";
 import MessageList from "../customer/MessageList";
+import { customerApi } from "../customer/api";
 import { useChatReplies } from "../customer/useChatReplies";
 import { useChatStream } from "../customer/useChatStream";
 import "../customer/customer.css";
+
+function pendingAction(
+  action: Omit<PendingAction, "details"> & { details: object },
+): PendingAction {
+  return {
+    ...action,
+    details: Object.fromEntries(
+      Object.entries(action.details).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    ),
+  };
+}
 
 export default function TestChat() {
   const [session, setSession] = useState<ChatSession | null>(loadChat);
@@ -68,6 +89,18 @@ export default function TestChat() {
   const labels = useLabels();
   const messages = useMessages(session?.conversation_id, session?.token, !busy);
   const replies = useChatReplies(messages.data);
+  const snapshot = useQuery({
+    queryKey: ["test-chat-snapshot", session?.conversation_id],
+    queryFn: () => customerApi.snapshot(session!),
+    enabled: !!session && replies.formOwners.size > 0 && !busy,
+    refetchInterval: 5000,
+  });
+  const sidebarActions =
+    session?.actions.filter(
+      (action) =>
+        !replies.formOwners.has(action.id) ||
+        session.uncertain.includes(action.id),
+    ) ?? [];
   const conversations = useQuery({
     queryKey: ["test-conversations", session?.conversation_id],
     queryFn: () => allPages<Conversation>("/conversations"),
@@ -125,12 +158,16 @@ export default function TestChat() {
     await cache.invalidateQueries();
     if (isCurrent()) await messages.refetch();
   };
-  const send = async (retry = false) => {
+  const send = async (
+    retry = false,
+    choice?: { selection: ChatSelection; label: string },
+  ) => {
     const current = currentRef.current;
     if (
       !current ||
       invalidSession ||
       access.retryAt ||
+      (choice && (current.handoff || !!current.uncertain.length)) ||
       (!retry && current.pendingMessage) ||
       !beginBusy()
     )
@@ -139,7 +176,8 @@ export default function TestChat() {
       ? current.pendingMessage
       : {
           request_id: crypto.randomUUID(),
-          message: draft.trim(),
+          message: choice?.label ?? draft.trim(),
+          selection: choice?.selection,
           created_at: new Date().toISOString(),
           after_sequence: messages.data?.at(-1)?.sequence ?? 0,
         };
@@ -147,7 +185,7 @@ export default function TestChat() {
       endBusy();
       return;
     }
-    if (messageLength(pending.message) > maxLength) {
+    if (!pending.selection && messageLength(pending.message) > maxLength) {
       try {
         update({ ...current, pendingMessage: undefined });
         setDraft((value) => value || pending.message);
@@ -167,12 +205,12 @@ export default function TestChat() {
     const turn = stream.start(pending.request_id, !current.handoff);
     try {
       update({ ...current, pendingMessage: pending });
-      if (!retry) setDraft("");
+      if (!retry && !pending.selection) setDraft("");
       await cache.cancelQueries({
         queryKey: messageHistoryKey(current.conversation_id, current.token),
         exact: true,
       });
-      const response = await streamChatMessage(
+      const completion = await streamChatMessage(
         current,
         pending,
         turn.signal,
@@ -192,27 +230,22 @@ export default function TestChat() {
       );
       if (!turn.isCurrent()) return;
       const latest = currentRef.current!;
+      const { response } = completion;
       update({
         ...latest,
         pendingMessage: undefined,
         handoff: response.handoff_active,
         actions: response.handoff_active
           ? latest.actions
-          : response.pending_actions.map((action) => ({
-              ...action,
-              details: Object.fromEntries(
-                Object.entries(action.details).filter(
-                  (entry): entry is [string, string] => entry[1] !== null,
-                ),
-              ),
-            })),
+          : response.pending_actions.map(pendingAction),
       });
-      replies.acknowledge(pending, response.reply);
+      replies.acknowledge(pending, completion);
       turn.complete();
       await refresh(turn.isCurrent);
       if (!turn.isCurrent()) return;
       if (
         !response.reply?.trim() &&
+        !response.blocks.length &&
         !response.handoff_active &&
         !response.pending_actions.length
       )
@@ -228,9 +261,13 @@ export default function TestChat() {
         setError(err);
         access.recordRejection(err);
         const latest = currentRef.current;
-        if (canEditRejectedMessage(err) && latest) {
+        const rejectedOffer = rejectedChatChoice(err)
+          ? pending.selection?.assistant_message_id
+          : undefined;
+        if ((rejectedOffer || canEditRejectedMessage(err)) && latest) {
           update({ ...latest, pendingMessage: undefined });
-          setDraft((value) => value || pending.message);
+          if (rejectedOffer) replies.retireOffer(rejectedOffer);
+          if (!pending.selection) setDraft((value) => value || pending.message);
           turn.complete();
         } else if (
           err instanceof ApiError &&
@@ -284,10 +321,11 @@ export default function TestChat() {
     await refresh();
     return !!confirmed;
   };
-  const confirm = async (action: PendingAction) => {
+  const confirm = async (action: PendingAction, booking?: BookingDetails) => {
     const current = currentRef.current;
     if (
       !current ||
+      (action.kind === "book" && !booking) ||
       invalidSession ||
       access.retryAt ||
       current.pendingMessage ||
@@ -305,10 +343,10 @@ export default function TestChat() {
       },
     });
     try {
-      await api(
-        `/chat/conversations/${current.conversation_id}/actions/${action.id}/confirm`,
-        json("POST"),
-        { customerToken: current.token },
+      await customerApi.confirm(
+        current,
+        action.id,
+        action.kind === "book" ? booking : undefined,
       );
       if (!mounted.current) return;
       const latest = currentRef.current!;
@@ -326,7 +364,11 @@ export default function TestChat() {
           uncertain: saved.uncertain.filter((id) => id !== action.id),
         });
         access.recordRejection(err);
-        setError(err);
+        setError(
+          err instanceof ApiError && err.status === 422
+            ? new Error(err.message)
+            : err,
+        );
       } else if (
         err instanceof ApiError &&
         err.status > 0 &&
@@ -479,9 +521,39 @@ export default function TestChat() {
                 key={session.conversation_id}
                 messages={messages.data || []}
                 previews={replies.previews}
+                forms={{
+                  owners: replies.formOwners,
+                  actions: (snapshot.data?.actions ?? []).map((action) =>
+                    session.completed.includes(action.id)
+                      ? { ...action, status: "confirmed" as const }
+                      : action,
+                  ),
+                  disabled:
+                    busy ||
+                    !!session.pendingMessage ||
+                    !!session.uncertain.length ||
+                    session.handoff ||
+                    !!snapshot.data?.handoff_active ||
+                    !!snapshot.error ||
+                    !!access.retryAt ||
+                    invalidSession,
+                  now,
+                  confirm: (action, booking) =>
+                    confirm(pendingAction(action), booking),
+                }}
                 pending={session.pendingMessage}
                 stream={stream.view}
                 failed={!!session.pendingMessage && !busy}
+                unavailableOffer={replies.unavailableOffer}
+                onChoose={
+                  busy ||
+                  session.handoff ||
+                  !!session.uncertain.length ||
+                  access.retryAt ||
+                  invalidSession
+                    ? undefined
+                    : (selection, label) => send(false, { selection, label })
+                }
                 zone={labels.zone}
                 empty={
                   messages.isPending ? (
@@ -509,23 +581,12 @@ export default function TestChat() {
                   <Notice>Start a new conversation to continue.</Notice>
                 )}
                 {session.pendingMessage && !busy && !invalidSession && (
-                  <div className="retry-banner">
-                    <p>
-                      {session.pendingMessage.retryable === false
-                        ? "Start a new conversation to continue."
-                        : stream.view?.phase === "stopped"
-                          ? "Reply stopped. You can retry this message."
-                          : "The last message needs a retry."}
-                    </p>
-                    {session.pendingMessage.retryable !== false && (
-                      <button
-                        disabled={!!access.retryAt}
-                        onClick={() => send(true)}
-                      >
-                        Retry message
-                      </button>
-                    )}
-                  </div>
+                  <ReplyRetry
+                    pending={session.pendingMessage}
+                    stopped={stream.view?.phase === "stopped"}
+                    disabled={!!access.retryAt}
+                    onRetry={() => send(true)}
+                  />
                 )}
                 <ErrorNotice
                   error={chatError(error || access.limitError, access.retryAt)}
@@ -593,106 +654,121 @@ export default function TestChat() {
               </button>
             ))}
           </section>
-          <section className="panel form-section">
-            <h2>Review & confirm</h2>
-            <p className="quiet small">
-              Proposed appointment changes appear here. Only your confirmation
-              applies them.
-            </p>
-            {!session?.actions.length ? (
-              <div className="no-proposals">No pending proposals</div>
-            ) : (
-              session.actions.map((action) => (
-                <div className="proposal" key={action.id}>
-                  <Badge tone="amber">
-                    {action.kind === "book"
-                      ? "New appointment"
-                      : action.kind === "cancel"
-                        ? "Cancellation"
-                        : "Reschedule"}
-                  </Badge>
-                  <dl>
-                    {Object.entries(action.details).map(([key, value]) => (
-                      <div key={key}>
-                        <dt>
-                          {key === "previous_starts_at"
-                            ? "Current time"
-                            : key === "starts_at"
-                              ? "New time"
-                              : key.replaceAll("_", " ")}
-                        </dt>
-                        <dd>
-                          {key.includes("starts_at")
-                            ? formatTime(value, labels.zone)
-                            : key === "service_id"
-                              ? refs.services.find((s) => s.id === value)
-                                  ?.name || value
-                              : key === "provider_id"
-                                ? refs.providers.find((p) => p.id === value)
-                                    ?.name || value
-                                : value}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <p className="quiet small">
-                    Expires {formatTime(action.expires_at, labels.zone)}
-                  </p>
-                  {session.completed.includes(action.id) ? (
-                    <Badge tone="green">Confirmed</Badge>
-                  ) : session.uncertain.includes(action.id) ? (
-                    <>
-                      <Notice kind="info">
-                        Checking the saved outcome is required.
-                      </Notice>
-                      <button
-                        disabled={busy}
-                        onClick={async () => {
-                          if (!beginBusy()) return;
-                          setError(undefined);
-                          try {
-                            const confirmed = await reconcile(action);
-                            if (!confirmed)
-                              setError(
-                                new Error(
-                                  "No confirmation found in saved history. You can explicitly retry; the server prevents duplicate changes.",
-                                ),
-                              );
-                          } catch (err) {
-                            setError(err);
-                          } finally {
-                            endBusy();
-                          }
-                        }}
-                      >
-                        Check saved result
-                      </button>
-                    </>
-                  ) : new Date(action.expires_at).getTime() <= now ? (
-                    <Badge tone="gray">Expired · request a new proposal</Badge>
-                  ) : (
-                    <button
-                      className="primary"
-                      disabled={
-                        !!session.pendingMessage ||
-                        !!access.retryAt ||
-                        invalidSession ||
-                        !canConfirm(action, session, busy, now)
-                      }
-                      onClick={() => confirm(action)}
-                    >
-                      Confirm{" "}
+          {(!replies.formOwners.size || sidebarActions.length > 0) && (
+            <section className="panel form-section">
+              <h2>Review & confirm</h2>
+              <p className="quiet small">
+                Proposed appointment changes appear here. Only your confirmation
+                applies them.
+              </p>
+              {!session || !sidebarActions.length ? (
+                <div className="no-proposals">No pending proposals</div>
+              ) : (
+                sidebarActions.map((action) => (
+                  <div className="proposal" key={action.id}>
+                    <Badge tone="amber">
                       {action.kind === "book"
-                        ? "booking"
+                        ? "New appointment"
                         : action.kind === "cancel"
-                          ? "cancellation"
-                          : "new time"}
-                    </button>
-                  )}
-                </div>
-              ))
-            )}
-          </section>
+                          ? "Cancellation"
+                          : "Reschedule"}
+                    </Badge>
+                    <dl>
+                      {Object.entries(action.details).map(([key, value]) => (
+                        <div key={key}>
+                          <dt>
+                            {key === "previous_starts_at"
+                              ? "Current time"
+                              : key === "starts_at"
+                                ? "New time"
+                                : key.replaceAll("_", " ")}
+                          </dt>
+                          <dd>
+                            {key.includes("starts_at")
+                              ? formatTime(value, labels.zone)
+                              : key === "service_id"
+                                ? refs.services.find((s) => s.id === value)
+                                    ?.name || value
+                                : key === "provider_id"
+                                  ? refs.providers.find((p) => p.id === value)
+                                      ?.name || value
+                                  : value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <p className="quiet small">
+                      Expires {formatTime(action.expires_at, labels.zone)}
+                    </p>
+                    {session.completed.includes(action.id) ? (
+                      <Badge tone="green">Confirmed</Badge>
+                    ) : session.uncertain.includes(action.id) ? (
+                      <>
+                        <Notice kind="info">
+                          Checking the saved outcome is required.
+                        </Notice>
+                        <button
+                          disabled={busy}
+                          onClick={async () => {
+                            if (!beginBusy()) return;
+                            setError(undefined);
+                            try {
+                              const confirmed = await reconcile(action);
+                              if (!confirmed)
+                                setError(
+                                  new Error(
+                                    "No confirmation found in saved history. You can explicitly retry; the server prevents duplicate changes.",
+                                  ),
+                                );
+                            } catch (err) {
+                              setError(err);
+                            } finally {
+                              endBusy();
+                            }
+                          }}
+                        >
+                          Check saved result
+                        </button>
+                      </>
+                    ) : new Date(action.expires_at).getTime() <= now ? (
+                      <Badge tone="gray">
+                        Expired · request a new proposal
+                      </Badge>
+                    ) : action.kind !== "book" ? (
+                      <button
+                        className="primary"
+                        disabled={
+                          !!session.pendingMessage ||
+                          !!access.retryAt ||
+                          invalidSession ||
+                          !canConfirm(action, session, busy, now)
+                        }
+                        onClick={() => confirm(action)}
+                      >
+                        Confirm{" "}
+                        {action.kind === "cancel" ? "cancellation" : "new time"}
+                      </button>
+                    ) : null}
+                    {action.kind === "book" &&
+                      !session.completed.includes(action.id) &&
+                      Date.parse(action.expires_at) > now && (
+                        <div hidden={session.uncertain.includes(action.id)}>
+                          <BookingConfirmationForm
+                            disabled={
+                              !!session.pendingMessage ||
+                              !!access.retryAt ||
+                              invalidSession ||
+                              !canConfirm(action, session, busy, now)
+                            }
+                            onConfirm={(booking) => confirm(action, booking)}
+                          />
+                        </div>
+                      )}
+                  </div>
+                ))
+              )}
+            </section>
+          )}
         </aside>
       </div>
       {reset && (

@@ -1,8 +1,11 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock3, ArrowUpRight, RefreshCw, CalendarClock } from "lucide-react";
 import { DateTime } from "luxon";
-import { api, json } from "../api";
+import { json } from "../api";
+import { useWorkspaceApi } from "../workspaceApi";
+import { useDemoWorkspace } from "../demo/context";
 import { useLabels, useReferences } from "../data";
 import { formatClock, formatTime, today } from "../time";
 import type { Appointment, Customer, Slot } from "../types";
@@ -22,6 +25,8 @@ import {
   usePage,
 } from "../ui";
 export default function Appointments() {
+  const api = useWorkspaceApi();
+  const demo = useDemoWorkspace();
   const labels = useLabels();
   const refs = useReferences();
   const query = usePage<Appointment>("/appointments");
@@ -57,8 +62,14 @@ export default function Appointments() {
           <Empty>
             <strong>No appointments yet.</strong>
             <br />
-            Create an appointment, or let your assistant propose one in test
-            chat.
+            {demo ? (
+              <>
+                Book through <Link to="/demo/chat">customer chat</Link> to see
+                the appointment here.
+              </>
+            ) : (
+              "Create an appointment, or let your assistant propose one in test chat."
+            )}
           </Empty>
         ) : (
           <Table
@@ -79,10 +90,12 @@ export default function Appointments() {
                       "Unnamed contact"}
                   </strong>
                   <small className="cell-description">
-                    {
+                    {a.patient_phone ? (
+                      <a href={`tel:${a.patient_phone}`}>{a.patient_phone}</a>
+                    ) : (
                       refs.customers.find((c) => c.id === a.customer_id)
                         ?.contact
-                    }
+                    )}
                   </small>
                 </td>
                 <td>
@@ -165,6 +178,7 @@ function AppointmentForm({
   record?: Appointment;
   close: () => void;
 }) {
+  const api = useWorkspaceApi();
   const refs = useReferences();
   const labels = useLabels();
   const cache = useQueryClient();
@@ -391,6 +405,7 @@ export function CustomerForm({
   close: () => void;
   onCreated?: (c: Customer) => void;
 }) {
+  const api = useWorkspaceApi();
   const cache = useQueryClient();
   const labels = useLabels();
   const [busy, setBusy] = useState(false);

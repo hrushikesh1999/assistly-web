@@ -1,0 +1,148 @@
+.demo-access-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 28px 16px;
+  background: var(--canvas);
+}
+
+.demo-access-card {
+  width: min(100%, 520px);
+  padding: clamp(20px, 5vw, 36px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.demo-access-card h1 {
+  margin: 20px 0 8px;
+}
+
+.demo-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.demo-access-limits {
+  margin: 18px 0;
+  padding: 12px 12px 12px 32px;
+  background: var(--soft);
+  border-radius: var(--radius);
+}
+
+.demo-access-consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.demo-access-consent input {
+  width: auto;
+}
+
+.demo-access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.demo-access-actions a.primary {
+  padding: 9px 14px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: white;
+  text-decoration: none;
+}
+
+.demo-live {
+  --demo-bar-height: 48px;
+}
+
+.demo-session-bar {
+  position: sticky;
+  top: 0;
+  z-index: 31;
+  height: var(--demo-bar-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 clamp(12px, 4vw, 40px);
+  background: var(--soft);
+  border-bottom: 1px solid var(--border);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.demo-session-meter,
+.demo-time,
+.demo-session-bar nav {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.demo-session-meter {
+  white-space: nowrap;
+}
+
+.demo-session-meter strong {
+  color: var(--accent);
+}
+
+.demo-time {
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.demo-session-bar nav {
+  gap: 4px;
+}
+
+.demo-session-bar nav a {
+  padding: 5px 8px;
+  gap: 5px;
+  font-size: inherit;
+}
+
+.demo-session-bar nav a.active {
+  background: var(--surface);
+  box-shadow: none;
+}
+
+.demo-live .sidebar {
+  top: var(--demo-bar-height);
+}
+
+.demo-live .workspace {
+  min-height: calc(100dvh - var(--demo-bar-height));
+}
+
+.demo-live .customer-page {
+  height: calc(100dvh - var(--demo-bar-height));
+}
+
+.demo-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+
+@media (max-width: 490px) {
+  .demo-live {
+    --demo-bar-height: 72px;
+  }
+
+  .demo-session-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 4px;
+  }
+}

@@ -23,6 +23,32 @@ can set `VITE_API_URL`; `.env.example` documents the default
 The dev server stays on port 5173 because the backend's CORS configuration permits
 `http://localhost:5173`. Other origins need an explicit backend CORS change.
 
+## Live showcase
+
+Open `/demo` and select **Try Live Demo**. Email verification opens the temporary
+workspace at `/demo/chat`. The dashboard is at `/demo/dashboard`. The demo session
+cookie is HttpOnly and is checked on navigation into the demo, after chat turns,
+and periodically while the demo is open. The dashboard and chat use the same
+workspace. Use fictional details when trying a booking.
+
+- Follow `../server/DEMO_ACCESS_API.md` to migrate the database, create the showcase
+  template, enable demo mode, and configure email delivery. Use a showcase API:
+  enabling demo access there requires a demo cookie on its public chat routes.
+- Set `DEMO_ORIGINS` on the backend to include the exact frontend origin. For
+  local HTTP, include `http://localhost:5173` and use the server's development
+  configuration with `DEMO_COOKIE_SECURE=false` and `DEMO_COOKIE_SAMESITE=lax`.
+  The Vite `/demo-api/` proxy targets `VITE_API_URL`.
+- On Cloudflare Workers, build with `npm run build` and deploy with the included
+  Wrangler configuration. Set `DEMO_API_ORIGIN` in `wrangler.toml` to the showcase
+  API origin. Add the frontend's HTTPS origin to `DEMO_ORIGINS` and keep
+  `DEMO_COOKIE_SECURE=true` and `DEMO_COOKIE_SAMESITE=lax` for the proxy. Check that
+  quota accounting receives the intended visitor IP through your trusted ingress.
+- Set `VITE_API_URL` for the existing admin and public chat API. Set
+  `VITE_DEMO_CONTACT_URL` at build time to the contact destination you want to
+  show at expiration. To use direct demo calls, set `VITE_DEMO_API_URL` to the
+  showcase API base URL. Cross-site direct calls require HTTPS,
+  `DEMO_COOKIE_SAMESITE=none`, and browsers that accept third-party cookies.
+
 ## Features
 
 - Admin login, logout and session-expiry handling.

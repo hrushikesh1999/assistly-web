@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, json } from "../api";
+import { json } from "../api";
+import { useWorkspaceApi } from "../workspaceApi";
 import { useLabels, useReferences } from "../data";
 import { formatTime } from "../time";
 import type { Customer, Lead } from "../types";
@@ -19,6 +20,7 @@ import {
 } from "../ui";
 import { CustomerForm } from "./Appointments";
 export default function Contacts() {
+  const api = useWorkspaceApi();
   const labels = useLabels();
   const refs = useReferences();
   const [tab, setTab] = useState("customers");
@@ -151,6 +153,7 @@ export default function Contacts() {
   );
 }
 function LeadForm({ close }: { close: () => void }) {
+  const api = useWorkspaceApi();
   const refs = useReferences();
   const labels = useLabels();
   const cache = useQueryClient();

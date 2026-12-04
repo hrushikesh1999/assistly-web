@@ -82,6 +82,12 @@ describe("test-chat interactions", () => {
       fetcher.mock.calls.filter(([url]) => String(url).includes("/confirm")),
     ).toHaveLength(0);
     const button = screen.getByRole("button", { name: "Confirm booking" });
+    fireEvent.change(screen.getByLabelText("Patient name"), {
+      target: { value: "Maya Demo" },
+    });
+    fireEvent.change(screen.getByLabelText("Mobile number"), {
+      target: { value: "9876501234" },
+    });
     fireEvent.click(button);
     fireEvent.click(button);
     await waitFor(() =>

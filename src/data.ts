@@ -1,23 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
-import { allPages, api } from "./api";
+import { allPages } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import type { Business, Customer, Provider, Service } from "./types";
-export const useBusiness = () =>
-  useQuery({
+export function useBusiness() {
+  const api = useWorkspaceApi();
+  return useQuery({
     queryKey: ["business"],
     queryFn: () => api<Business>("/business"),
   });
+}
 export function useReferences() {
+  const api = useWorkspaceApi();
   const services = useQuery({
     queryKey: ["references", "services"],
-    queryFn: () => allPages<Service>("/services"),
+    queryFn: () => allPages<Service>("/services", api),
   });
   const providers = useQuery({
     queryKey: ["references", "providers"],
-    queryFn: () => allPages<Provider>("/providers"),
+    queryFn: () => allPages<Provider>("/providers", api),
   });
   const customers = useQuery({
     queryKey: ["references", "customers"],
-    queryFn: () => allPages<Customer>("/customers"),
+    queryFn: () => allPages<Customer>("/customers", api),
   });
   return {
     services: services.data || [],

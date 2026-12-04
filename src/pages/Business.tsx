@@ -5,7 +5,8 @@ import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { DateTime } from "luxon";
 import { Plus, Trash2 } from "lucide-react";
-import { api, json } from "../api";
+import { json } from "../api";
+import { useWorkspaceApi } from "../workspaceApi";
 import { useBusiness } from "../data";
 import type { Business, Capability } from "../types";
 import { ErrorNotice, Field, Loading, Notice, PageHeader, Submit } from "../ui";
@@ -40,6 +41,7 @@ export default function BusinessPage() {
   );
 }
 function BusinessForm({ business }: { business: Business }) {
+  const api = useWorkspaceApi();
   const cache = useQueryClient();
   const [error, setError] = useState<unknown>();
   const [saved, setSaved] = useState(false);

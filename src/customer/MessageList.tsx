@@ -1,7 +1,21 @@
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ArrowDown, MessageCircle } from "lucide-react";
 import { formatClock, formatTime } from "../time";
-import type { ChatSession, Message } from "../types";
+import type { ChatSelection, Message, PendingChatMessage } from "../types";
+import {
+  matchesPendingMessage,
+  readChatBlocks,
+  type ChatBlock,
+  type ChatChoice,
+} from "./chatMessages";
+import ChatBlockView, { type ProposalForms } from "./ChatBlockView";
 import MessageMarkdown from "./MessageMarkdown";
 import type { ChatMessagePreview } from "./useChatReplies";
 import type { ChatStreamView } from "./useChatStream";
@@ -13,6 +27,11 @@ const MessageBubble = memo(function MessageBubble({
   zone,
   label,
   streaming = false,
+  blocks,
+  selected,
+  onChoose,
+  forms,
+  messageKey,
 }: {
   content: string;
   customer: boolean;
@@ -20,10 +39,23 @@ const MessageBubble = memo(function MessageBubble({
   zone: string;
   label?: string;
   streaming?: boolean;
+  blocks?: ChatBlock[];
+  selected?: string;
+  onChoose?: (option: ChatChoice) => void;
+  forms?: ProposalForms;
+  messageKey: string;
 }) {
+  const hasCard =
+    !customer &&
+    blocks?.some(
+      (block) =>
+        block.type === "list" ||
+        block.type === "summary" ||
+        block.type === "form",
+    );
   return (
     <article
-      className={`customer-message ${customer ? "from-customer" : "from-assistant"}`}
+      className={`customer-message ${customer ? "from-customer" : "from-assistant"}${hasCard ? " with-card" : ""}`}
       aria-live={streaming ? "off" : undefined}
     >
       {!customer && (
@@ -45,6 +77,19 @@ const MessageBubble = memo(function MessageBubble({
         </div>
         {customer ? (
           <p className="message-text">{content}</p>
+        ) : blocks?.length ? (
+          <div className="customer-message-blocks">
+            {blocks.map((block, index) => (
+              <ChatBlockView
+                key={block.type === "form" ? block.proposal_id + index : index}
+                block={block}
+                selected={selected}
+                onChoose={onChoose}
+                forms={forms}
+                position={`${messageKey}:${index}`}
+              />
+            ))}
+          </div>
         ) : (
           <div className={streaming ? "customer-streaming-text" : undefined}>
             <MessageMarkdown content={content} />
@@ -61,15 +106,21 @@ export default function MessageList({
   pending,
   stream,
   failed = false,
+  unavailableOffer,
+  forms,
+  onChoose,
   zone,
   empty,
   children,
 }: {
   messages: Message[];
   previews?: ChatMessagePreview[];
-  pending?: ChatSession["pendingMessage"];
+  pending?: PendingChatMessage;
   stream?: ChatStreamView;
   failed?: boolean;
+  unavailableOffer?: string;
+  forms?: ProposalForms;
+  onChoose?: (selection: ChatSelection, label: string) => void;
   zone: string;
   empty?: ReactNode;
   children?: ReactNode;
@@ -82,9 +133,16 @@ export default function MessageList({
   const lastPending = useRef<string | undefined>(undefined);
   const lastStreaming = useRef<string | undefined>(undefined);
   const [hasNewMessages, setHasNewMessages] = useState(false);
-  const visible = messages.filter(
-    (message) =>
-      message.content && (message.role === "human" || message.role === "ai"),
+  const visible = useMemo(
+    () =>
+      messages
+        .filter((message) => message.role === "human" || message.role === "ai")
+        .map((message) => ({
+          ...message,
+          blocks: readChatBlocks(message.blocks),
+        }))
+        .filter((message) => message.content || message.blocks.length),
+    [messages],
   );
   const latest = visible.at(-1)?.sequence;
   const latestPreview = previews.at(-1)?.id;
@@ -97,17 +155,12 @@ export default function MessageList({
     pending &&
     visible.find(
       (message) =>
-        message.role === "human" &&
         message.sequence >
           (pending.after_sequence ?? (visible.at(-1)?.sequence ?? 0) - 1) &&
-        message.content === pending.message,
+        matchesPendingMessage(message, pending),
     );
   const savedReply =
-    savedPending &&
-    visible
-      .slice(visible.indexOf(savedPending) + 1)
-      .find((message) => message.role === "human" || message.role === "ai")
-      ?.role === "ai";
+    savedPending && visible[visible.indexOf(savedPending) + 1]?.role === "ai";
   const streamText =
     savedReply && stream?.phase !== "active" ? "" : stream?.text;
   const streamingId = streamText ? stream?.requestId : undefined;
@@ -120,7 +173,7 @@ export default function MessageList({
         : pending
           ? "Sending..."
           : undefined;
-  const liveMessages = [
+  const liveMessages: ChatMessagePreview[] = [
     ...previews,
     ...(pending && !savedPending
       ? [
@@ -129,6 +182,7 @@ export default function MessageList({
             content: pending.message,
             role: "human",
             created_at: pending.created_at,
+            selection: pending.selection,
             label: pendingLabel,
           },
         ]
@@ -150,6 +204,23 @@ export default function MessageList({
         ]
       : []),
   ];
+  const transcript = [
+    ...visible.map((message) => ({
+      ...message,
+      id: `saved:${message.sequence}`,
+      label: message === savedPending ? pendingLabel : undefined,
+    })),
+    ...liveMessages,
+  ];
+  const selections = new Map<string, string>();
+  for (const message of transcript) {
+    if (message.role === "human" && message.selection)
+      selections.set(
+        message.selection.assistant_message_id,
+        message.selection.action_id,
+      );
+  }
+  const latestMessage = transcript.at(-1);
 
   useLayoutEffect(() => {
     const element = scroll.current;
@@ -217,30 +288,43 @@ export default function MessageList({
             role="log"
             aria-label="Conversation"
           >
-            {visible.map((message) => (
-              <MessageBubble
-                key={message.sequence}
-                content={message.content}
-                customer={message.role === "human"}
-                timestamp={message.created_at}
-                zone={zone}
-                label={message === savedPending ? pendingLabel : undefined}
-              />
-            ))}
-            {liveMessages.map((message) => (
-              <MessageBubble
-                key={message.id}
-                content={message.content}
-                customer={message.role === "human"}
-                timestamp={message.created_at}
-                zone={zone}
-                label={"label" in message ? message.label : undefined}
-                streaming={
-                  stream?.phase === "active" &&
-                  message.id === `${stream.requestId}:ai`
-                }
-              />
-            ))}
+            {transcript.map((message) => {
+              const id = message.message_id;
+              const choose =
+                onChoose &&
+                id &&
+                id !== unavailableOffer &&
+                message === latestMessage &&
+                !pending
+                  ? (option: ChatChoice) =>
+                      onChoose(
+                        {
+                          assistant_message_id: id,
+                          action_id: option.action_id,
+                        },
+                        option.label,
+                      )
+                  : undefined;
+              return (
+                <MessageBubble
+                  key={id ?? message.id}
+                  messageKey={id ?? message.id}
+                  forms={forms}
+                  content={message.content}
+                  customer={message.role === "human"}
+                  timestamp={message.created_at}
+                  zone={zone}
+                  label={message.label}
+                  blocks={message.blocks}
+                  selected={id ? selections.get(id) : undefined}
+                  onChoose={choose}
+                  streaming={
+                    stream?.phase === "active" &&
+                    message.id === `${stream.requestId}:ai`
+                  }
+                />
+              );
+            })}
           </div>
           {status && (
             <div className="customer-typing" role="status">

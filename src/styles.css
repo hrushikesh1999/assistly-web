@@ -1139,21 +1139,6 @@ hr {
   font-size: 12px;
   width: 100%;
 }
-.retry-banner {
-  padding: 12px 20px;
-  background: var(--warning-soft);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.retry-banner p {
-  font-size: 12px;
-  color: var(--warning);
-}
-.retry-banner button {
-  font-size: 12px;
-  flex-shrink: 0;
-}
 .test-chat > .notice {
   margin: 10px 20px 20px;
 }
@@ -1644,8 +1629,7 @@ h3 {
     font-size: 12px;
   }
   .form-actions,
-  .message-toolbar,
-  .retry-banner {
+  .message-toolbar {
     flex-wrap: wrap;
   }
   .topbar-right {

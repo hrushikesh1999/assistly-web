@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { FileText, Search, Upload, Trash2, Pencil } from "lucide-react";
-import { api, json } from "../api";
+import { json } from "../api";
+import { useWorkspaceApi } from "../workspaceApi";
+import { useDemoWorkspace } from "../demo/context";
 import type { FAQ, KnowledgeDocument, SearchResult } from "../types";
 import {
   AddButton,
@@ -20,6 +22,8 @@ import {
   usePage,
 } from "../ui";
 export default function Knowledge() {
+  const api = useWorkspaceApi();
+  const demo = useDemoWorkspace();
   const [tab, setTab] = useState("faqs");
   const [edit, setEdit] = useState<FAQ | "new" | null>(null);
   const [remove, setRemove] = useState<FAQ | KnowledgeDocument | null>(null);
@@ -51,18 +55,20 @@ export default function Knowledge() {
         >
           Documents
         </button>
-        <button
-          className={tab === "search" ? "active" : ""}
-          onClick={() => setTab("search")}
-        >
-          <Search size={15} /> Test search
-        </button>
+        {!demo && (
+          <button
+            className={tab === "search" ? "active" : ""}
+            onClick={() => setTab("search")}
+          >
+            <Search size={15} /> Test search
+          </button>
+        )}
       </div>
       {tab === "search" ? (
         <SearchKnowledge />
       ) : (
         <>
-          {tab === "documents" && <UploadDocument />}
+          {tab === "documents" && !demo && <UploadDocument />}
           <section className="panel">
             <div className="panel-heading">
               <h2>
@@ -73,7 +79,9 @@ export default function Knowledge() {
               <span className="quiet small">
                 {tab === "faqs"
                   ? "Changes are available immediately"
-                  : "Replace a document by deleting and uploading again"}
+                  : demo
+                    ? "Sample documents used by the assistant"
+                    : "Replace a document by deleting and uploading again"}
               </span>
             </div>
             <ErrorNotice error={query.error} />
@@ -81,8 +89,14 @@ export default function Knowledge() {
               <Loading />
             ) : !query.data?.length ? (
               <Empty>
-                Add {tab === "faqs" ? "an FAQ" : "a document"} to help your
-                assistant answer questions.
+                {tab === "documents" && demo ? (
+                  "There are no documents in this workspace."
+                ) : (
+                  <>
+                    Add {tab === "faqs" ? "an FAQ" : "a document"} to help your
+                    assistant answer questions.
+                  </>
+                )}
               </Empty>
             ) : (
               <Table
@@ -162,6 +176,7 @@ export default function Knowledge() {
   );
 }
 function FAQForm({ record, close }: { record?: FAQ; close: () => void }) {
+  const api = useWorkspaceApi();
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -220,6 +235,7 @@ function FAQForm({ record, close }: { record?: FAQ; close: () => void }) {
   );
 }
 function UploadDocument() {
+  const api = useWorkspaceApi();
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -291,6 +307,7 @@ function UploadDocument() {
   );
 }
 function SearchKnowledge() {
+  const api = useWorkspaceApi();
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();

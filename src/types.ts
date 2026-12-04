@@ -31,6 +31,7 @@ export interface Customer extends RecordBase {
 }
 export interface Appointment extends RecordBase {
   customer_id: string;
+  patient_phone?: string | null;
   service_id: string;
   provider_id: string;
   starts_at: string;
@@ -62,10 +63,17 @@ export interface Conversation extends RecordBase {
 }
 export interface Message {
   id?: string;
+  message_id?: string;
   sequence: number;
   role: string;
   content: string;
   created_at?: string;
+  blocks?: unknown;
+  selection?: ChatSelection | null;
+}
+export interface ChatSelection {
+  assistant_message_id: string;
+  action_id: string;
 }
 export interface FAQ extends RecordBase {
   question: string;
@@ -104,12 +112,14 @@ export interface ChatSession {
   completed: string[];
   uncertain: string[];
   attempts?: Record<string, number>;
-  pendingMessage?: {
-    request_id: string;
-    message: string;
-    created_at?: string;
-    after_sequence?: number;
-    accepted?: boolean;
-    retryable?: boolean;
-  };
+  pendingMessage?: PendingChatMessage;
+}
+export interface PendingChatMessage {
+  request_id: string;
+  message: string;
+  selection?: ChatSelection;
+  created_at?: string;
+  after_sequence?: number;
+  accepted?: boolean;
+  retryable?: boolean;
 }

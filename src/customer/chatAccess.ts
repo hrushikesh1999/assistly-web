@@ -16,6 +16,10 @@ const messages: Record<string, string> = {
   context_limit: "That request is too large. Try a shorter question.",
   invalid_request:
     "We couldn't accept that request. Check the details and try again.",
+  stale_action: "That option expired. Ask for available times again.",
+  invalid_action: "That option is unavailable. Ask for available times again.",
+  demo_message_limit:
+    "You've used all the AI turns for this demo. You can still explore the dashboard.",
 };
 
 function readVisitor() {
@@ -64,20 +68,32 @@ export function chatError(error: unknown, retryAt?: number) {
 }
 
 export function canEditRejectedMessage(error: unknown) {
-  return ["message_too_long", "context_limit", "invalid_request"].includes(
-    chatErrorCode(error) ?? "",
-  );
+  return [
+    "message_too_long",
+    "context_limit",
+    "invalid_request",
+    "demo_message_limit",
+  ].includes(chatErrorCode(error) ?? "");
+}
+
+export function rejectedChatChoice(error: unknown) {
+  const code = chatErrorCode(error);
+  return code === "stale_action" || code === "invalid_action";
 }
 
 export function rejectedBeforeConfirmation(error: unknown) {
-  return ["rate_limited", "verification_required", "invalid_request"].includes(
-    chatErrorCode(error) ?? "",
+  return (
+    (error instanceof ApiError && error.status === 422) ||
+    ["rate_limited", "verification_required", "invalid_request"].includes(
+      chatErrorCode(error) ?? "",
+    )
   );
 }
 
 export function expiredChat(error: unknown) {
   return (
     error instanceof ApiError &&
+    !rejectedChatChoice(error) &&
     ([401, 404].includes(error.status) ||
       error.metadata.code === "verification_required")
   );
@@ -90,7 +106,7 @@ export function chatMessageLimit() {
 
 export const messageLength = (value: string) => Array.from(value).length;
 
-export function useChatAccess() {
+export function useChatAccess(demoApi?: typeof customerApi) {
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim();
   const action =
     import.meta.env.VITE_TURNSTILE_ACTION?.trim() || "assistly_chat";
@@ -99,7 +115,7 @@ export function useChatAccess() {
     enabled === "false"
       ? false
       : enabled === "true" || !import.meta.env.DEV || !!siteKey;
-  const visitor = useRef(readVisitor());
+  const visitor = useRef(demoApi ? undefined : readVisitor());
   const [hasVisitor, setHasVisitor] = useState(!!visitor.current);
   const token = useRef<string | undefined>(undefined);
   const [hasChallenge, setHasChallenge] = useState(false);
@@ -107,6 +123,7 @@ export function useChatAccess() {
   const [limit, setLimit] = useState<{ until: number; error: ApiError }>();
   const retryAt = limit?.until ?? 0;
   useEffect(() => {
+    if (demoApi) return;
     const synchronizeVisitor = (event: StorageEvent) => {
       if (event.key !== visitorKey && event.key !== null) return;
       visitor.current = readVisitor();
@@ -114,7 +131,7 @@ export function useChatAccess() {
     };
     window.addEventListener("storage", synchronizeVisitor);
     return () => window.removeEventListener("storage", synchronizeVisitor);
-  }, []);
+  }, [demoApi]);
 
   const onChallenge = useCallback((value?: string) => {
     token.current = value;
@@ -132,6 +149,7 @@ export function useChatAccess() {
 
   const recordRejection = (error: unknown) => {
     if (!(error instanceof ApiError)) return;
+    if (error.metadata.code === "demo_message_limit") return;
     const seconds =
       error.metadata.retryAfter ?? (error.status === 429 ? 60 : undefined);
     if (seconds && Number.isFinite(seconds))
@@ -145,6 +163,7 @@ export function useChatAccess() {
     fields: { name?: string | null; contact?: string | null },
     signal?: AbortSignal,
   ) => {
+    if (demoApi) return demoApi.create({}, signal);
     const visitorToken = readVisitor() ?? visitor.current;
     const challenge = verificationRequired ? token.current : undefined;
     if (!visitorToken && !challenge && verificationRequired)
@@ -186,9 +205,9 @@ export function useChatAccess() {
 
   return {
     create,
-    ready: hasVisitor || hasChallenge || !verificationRequired,
+    ready: !!demoApi || hasVisitor || hasChallenge || !verificationRequired,
     widget:
-      !hasVisitor && verificationRequired
+      !demoApi && !hasVisitor && verificationRequired
         ? { siteKey, action, version: widgetVersion, onChallenge }
         : undefined,
     retryAt,
