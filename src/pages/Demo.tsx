@@ -167,10 +167,12 @@ export default function Demo({
                     <Play size={16} aria-hidden="true" /> Watch the demo
                   </button>
                 </div>
-                <a className="demo-text-link" href="#demo-workspace">
-                  Explore the workspace{" "}
-                  <ArrowDown size={15} aria-hidden="true" />
-                </a>
+                {!liveDemo && (
+                  <a className="demo-text-link" href="#demo-workspace">
+                    Explore the workspace{" "}
+                    <ArrowDown size={15} aria-hidden="true" />
+                  </a>
+                )}
               </div>
             </div>
 
