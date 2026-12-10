@@ -25,7 +25,7 @@ The dev server stays on port 5173 because the backend's CORS configuration permi
 
 ## Live showcase
 
-Open `/demo` and select **Try Live Demo**. Email verification opens the temporary
+Open `/demo` and select **Experience Assistly**. Email verification opens the temporary
 workspace at `/demo/chat`. The dashboard is at `/demo/dashboard`. The demo session
 cookie is HttpOnly and is checked on navigation into the demo, after chat turns,
 and periodically while the demo is open. The dashboard and chat use the same

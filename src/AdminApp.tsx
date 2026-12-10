@@ -12,6 +12,7 @@ import {
   Settings2,
   FlaskConical,
   Layers3,
+  LayoutDashboard,
   LogOut,
   Menu,
   X,
@@ -23,6 +24,7 @@ import { ErrorNotice, Field, Loading, Notice, Submit } from "./ui";
 import { useDemoWorkspace } from "./demo/context";
 const BusinessPage = lazy(() => import("./pages/Business"));
 const Catalogue = lazy(() => import("./pages/Catalogue"));
+const Overview = lazy(() => import("./pages/Overview"));
 const Appointments = lazy(() => import("./pages/Appointments"));
 const Contacts = lazy(() => import("./pages/Contacts"));
 const Knowledge = lazy(() => import("./pages/Knowledge"));
@@ -170,7 +172,11 @@ export function Workspace({ logout }: { logout: () => void }) {
   const labels = useLabels();
   const [mobile, setMobile] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const account = demo ? "Demo visitor" : "Administrator";
+  const logoutLabel = demo ? "End demo" : "Sign out";
   const links = [
+    ["/overview", LayoutDashboard, "Overview"],
     ["/appointments", CalendarDays, "Appointments"],
     ["/conversations", MessagesSquare, "Conversations"],
     ["/contacts", Users, `${labels.customer}s & leads`],
@@ -181,7 +187,7 @@ export function Workspace({ logout }: { logout: () => void }) {
   ] as const;
   useEffect(() => {
     if (!mobile) return;
-    const previous = document.activeElement as HTMLElement | null;
+    const trigger = menuButton.current;
     const focusable = () =>
       Array.from(
         sidebar.current?.querySelectorAll<HTMLElement>(
@@ -207,7 +213,7 @@ export function Workspace({ logout }: { logout: () => void }) {
     window.addEventListener("keydown", listener);
     return () => {
       window.removeEventListener("keydown", listener);
-      previous?.focus();
+      trigger?.focus();
     };
   }, [mobile]);
   useEffect(() => {
@@ -233,6 +239,7 @@ export function Workspace({ logout }: { logout: () => void }) {
       )}
       <aside
         ref={sidebar}
+        id="workspace-navigation"
         className={`sidebar ${mobile ? "open" : ""}`}
         aria-label="Main navigation"
       >
@@ -276,34 +283,43 @@ export function Workspace({ logout }: { logout: () => void }) {
             ))}
         </nav>
         <div className="sidebar-bottom">
-          <button className="logout" onClick={logout}>
-            <LogOut size={18} /> {demo ? "End demo" : "Sign out"}
+          <span className="admin-avatar" aria-hidden="true">
+            {account[0]}
+          </span>
+          <div className="sidebar-account">
+            <strong>{account}</strong>
+            <small title={labels.zone}>{labels.zone}</small>
+          </div>
+          <button
+            className="icon-button logout"
+            aria-label={logoutLabel}
+            title={logoutLabel}
+            onClick={logout}
+          >
+            <LogOut size={17} aria-hidden="true" />
           </button>
         </div>
       </aside>
       <div className="workspace-main" inert={mobile}>
-        <div className="topbar">
-          <div>
-            <button
-              className="icon-button mobile-only"
-              aria-label="Open navigation"
-              aria-expanded={mobile}
-              onClick={() => setMobile(true)}
-            >
-              <Menu />
-            </button>
-            <span className="topbar-label">
-              {business.data?.name || "Business workspace"}
-            </span>
-          </div>
-          <div className="topbar-right">
-            <span className="timezone">{labels.zone}</span>
-            <span className="admin-avatar">A</span>
-          </div>
-        </div>
+        <header className="workspace-mobile-header">
+          <button
+            ref={menuButton}
+            className="icon-button"
+            aria-label="Open navigation"
+            aria-controls="workspace-navigation"
+            aria-expanded={mobile}
+            onClick={() => setMobile(true)}
+          >
+            <Menu size={21} aria-hidden="true" />
+          </button>
+          <span className="brand">
+            assistly<span className="brand-dot">.</span>
+          </span>
+        </header>
         <main id="main">
           <ErrorNotice error={business.error} />
           <Routes>
+            <Route path="/overview" element={<Overview />} />
             <Route path="/appointments" element={<Appointments />} />
             <Route path="/business" element={<BusinessPage />} />
             <Route path="/catalogue" element={<Catalogue />} />
@@ -313,7 +329,7 @@ export function Workspace({ logout }: { logout: () => void }) {
             {!demo && <Route path="/test-chat" element={<TestChat />} />}
             <Route
               path="*"
-              element={<Navigate replace to={base + "/appointments"} />}
+              element={<Navigate replace to={base + "/overview"} />}
             />
           </Routes>
         </main>

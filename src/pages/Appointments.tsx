@@ -1,165 +1,376 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock3, ArrowUpRight, RefreshCw, CalendarClock } from "lucide-react";
+import {
+  CalendarCheck,
+  CalendarClock,
+  CalendarDays,
+  CalendarX,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  List,
+  ListTodo,
+  RefreshCw,
+} from "lucide-react";
 import { DateTime } from "luxon";
 import { json } from "../api";
 import { useWorkspaceApi } from "../workspaceApi";
 import { useDemoWorkspace } from "../demo/context";
-import { useLabels, useReferences } from "../data";
+import { useBusiness, useLabels, useReferences } from "../data";
 import { formatClock, formatTime, today } from "../time";
 import type { Appointment, Customer, Slot } from "../types";
 import {
   AddButton,
-  Badge,
   Confirm,
-  Empty,
   ErrorNotice,
   Field,
   Loading,
   Modal,
   PageHeader,
-  RowActions,
   Submit,
-  Table,
   usePage,
 } from "../ui";
+import {
+  AppointmentAgenda,
+  AppointmentDetails,
+  AppointmentList,
+  WeekCalendar,
+} from "./AppointmentViews";
+import {
+  appointmentWeek,
+  chronological,
+  weekRange,
+} from "./appointmentSchedule";
+import "./appointments.css";
+
+const views = [
+  { label: "Calendar", icon: CalendarDays },
+  { label: "Agenda", icon: ListTodo },
+  { label: "List", icon: List },
+] as const;
+
+const metrics = [
+  {
+    key: "today_scheduled",
+    label: "Today's appointments",
+    icon: CalendarCheck,
+  },
+  { key: "upcoming", label: "Upcoming appointments", icon: CalendarClock },
+  { key: "cancelled_this_week", label: "Cancelled this week", icon: CalendarX },
+] as const;
+
+type AppointmentSummary = Record<(typeof metrics)[number]["key"], number>;
+type View = (typeof views)[number]["label"];
+
 export default function Appointments() {
   const api = useWorkspaceApi();
   const demo = useDemoWorkspace();
+  const business = useBusiness();
   const labels = useLabels();
   const refs = useReferences();
-  const query = usePage<Appointment>("/appointments");
   const cache = useQueryClient();
+  const [view, setView] = useState<View>(() =>
+    window.matchMedia("(max-width: 900px)").matches ? "Agenda" : "Calendar",
+  );
+  const [selectedWeek, setSelectedWeek] = useState<string | null>(null);
+  const [provider, setProvider] = useState("");
+  const [status, setStatus] = useState("");
+  const [selected, setSelected] = useState<Appointment | null>(null);
   const [edit, setEdit] = useState<Appointment | "new" | null>(null);
   const [cancel, setCancel] = useState<Appointment | null>(null);
+  const week = appointmentWeek(labels.zone, selectedWeek);
+  const filters = new URLSearchParams();
+  if (provider) filters.set("provider_id", provider);
+  if (status) filters.set("status", status);
+  const paginated = view === "List";
+  const list = usePage<Appointment>("/appointments", {
+    filters: filters.toString(),
+    limit: 50,
+    enabled: paginated,
+  });
+  const range = new URLSearchParams(weekRange(week.start, week.end));
+  for (const [key, value] of filters) range.set(key, value);
+  const weekly = useQuery({
+    queryKey: ["appointments", "week", range.toString()],
+    queryFn: ({ signal }) =>
+      api<Appointment[]>(`/appointments?${range}`, { signal }),
+    enabled: !paginated && !!business.data?.timezone && week.start.isValid,
+  });
+  const summary = useQuery({
+    queryKey: ["appointments", "summary"],
+    queryFn: ({ signal }) =>
+      api<AppointmentSummary>("/appointments/summary", { signal }),
+  });
+  const query = paginated ? list : weekly;
+  const appointments = paginated
+    ? (query.data ?? [])
+    : chronological(query.data ?? []);
+  const selectedRecord =
+    selected && (query.data?.find(({ id }) => id === selected.id) ?? selected);
+  const loading = query.isPending || refs.loading;
+  const error = query.error || refs.error || (!paginated && business.error);
+  const invalidTimezone =
+    !paginated &&
+    !!business.data &&
+    (!business.data.timezone || !week.start.isValid);
+  const busy = query.isFetching || summary.isFetching;
+  const describe = (appointment: Appointment) => {
+    const customer = refs.customers.find(
+      ({ id }) => id === appointment.customer_id,
+    );
+    const contact = customer?.contact;
+    const contactPhone =
+      contact && /^\+?[\d().\s-]{7,}$/.test(contact) && /\d/.test(contact)
+        ? contact
+        : null;
+    return {
+      customer: customer?.name || "Unnamed contact",
+      phone: appointment.patient_phone || contactPhone,
+      contact: contact === contactPhone ? null : contact,
+      provider:
+        refs.providers.find(({ id }) => id === appointment.provider_id)?.name ||
+        labels.provider,
+      service:
+        refs.services.find(({ id }) => id === appointment.service_id)?.name ||
+        "Service",
+    };
+  };
+  const viewProps = {
+    appointments,
+    describe,
+    select: setSelected,
+    zone: labels.zone,
+  };
+  const management = { move: setEdit, cancel: setCancel };
+  const refresh = () =>
+    cache.invalidateQueries({
+      predicate: ({ queryKey }) =>
+        queryKey[0] === "overview" ||
+        queryKey[0] === "appointments" ||
+        (queryKey[0] === "list" && queryKey[1] === "/appointments") ||
+        queryKey[0] === "availability" ||
+        queryKey[0] === "references",
+    });
+  const saved = async (value: Appointment) => {
+    setSelected((previous) => (previous?.id === value.id ? value : previous));
+    await refresh();
+  };
+  const lastDay = week.days[6];
+  const weekLabel = `${week.start.toFormat(week.start.year !== lastDay.year ? "d LLL yyyy" : "d LLL")} – ${lastDay.toFormat("d LLL yyyy")}`;
+  const empty = (
+    <div className="schedule-empty">
+      <CalendarDays size={22} aria-hidden="true" />
+      <strong>
+        {filters.size
+          ? "No matching appointments"
+          : paginated
+            ? "No appointments here"
+            : "No appointments this week"}
+      </strong>
+      {filters.size ? (
+        <button
+          onClick={() => {
+            setProvider("");
+            setStatus("");
+            list.resetPage();
+          }}
+        >
+          Clear filters
+        </button>
+      ) : demo ? (
+        <Link to="/demo/chat">Book through customer chat</Link>
+      ) : (
+        <button onClick={() => setEdit("new")}>New appointment</button>
+      )}
+    </div>
+  );
+
   return (
-    <>
+    <div className="appointments-page">
       <PageHeader
         title="Appointments"
-        description="Create bookings and manage appointment changes."
+        description="Manage your schedule and bookings."
         action={
           <AddButton onClick={() => setEdit("new")}>New appointment</AddButton>
         }
       />
-      <section className="panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Appointment book</h2>
-            <p className="quiet small">Most recently created first</p>
-            <p className="timezone-note">
-              <Clock3 size={14} /> Times in {labels.zone}
-            </p>
+      <div
+        className="schedule-summary"
+        aria-label="Workspace appointment totals"
+        aria-busy={summary.isPending}
+      >
+        {metrics.map(({ key, label, icon: Icon }) => (
+          <div className="schedule-metric" key={key}>
+            <span className="schedule-metric-icon">
+              <Icon size={19} aria-hidden="true" />
+            </span>
+            <div>
+              <span>{label}</span>
+              <strong>
+                {summary.data?.[key] ?? (summary.isPending ? "…" : "—")}
+              </strong>
+            </div>
           </div>
-          <button onClick={() => query.refetch()} disabled={query.isFetching}>
-            <RefreshCw size={15} /> Refresh
-          </button>
-        </div>
-        <ErrorNotice error={query.error || refs.error} />
-        {query.isPending || refs.loading ? (
-          <Loading />
-        ) : !query.data?.length ? (
-          <Empty>
-            <strong>No appointments yet.</strong>
-            <br />
-            {demo ? (
-              <>
-                Book through <Link to="/demo/chat">customer chat</Link> to see
-                the appointment here.
-              </>
-            ) : (
-              "Create an appointment, or let your assistant propose one in test chat."
-            )}
-          </Empty>
-        ) : (
-          <Table
-            headings={[
-              labels.customer,
-              "Service",
-              labels.provider,
-              "Date & time",
-              "Status",
-              "Actions",
-            ]}
-          >
-            {query.data.map((a) => (
-              <tr key={a.id}>
-                <td>
-                  <strong>
-                    {refs.customers.find((c) => c.id === a.customer_id)?.name ||
-                      "Unnamed contact"}
-                  </strong>
-                  <small className="cell-description">
-                    {a.patient_phone ? (
-                      <a href={`tel:${a.patient_phone}`}>{a.patient_phone}</a>
-                    ) : (
-                      refs.customers.find((c) => c.id === a.customer_id)
-                        ?.contact
-                    )}
-                  </small>
-                </td>
-                <td>
-                  {refs.services.find((s) => s.id === a.service_id)?.name ||
-                    a.service_id}
-                </td>
-                <td>
-                  {refs.providers.find((p) => p.id === a.provider_id)?.name ||
-                    a.provider_id}
-                </td>
-                <td className="nowrap">
-                  {formatTime(a.starts_at, labels.zone)}
-                  <small className="cell-description">
-                    until {formatClock(a.ends_at, labels.zone)}
-                  </small>
-                </td>
-                <td>
-                  <Badge tone={a.status === "booked" ? "green" : "gray"}>
-                    {a.status}
-                  </Badge>
-                </td>
-                <td>
-                  <RowActions>
-                    {a.status === "booked" && (
-                      <>
-                        <button onClick={() => setEdit(a)}>
-                          <CalendarClock size={15} /> Move
-                        </button>
-                        <button
-                          className="text-danger"
-                          onClick={() => setCancel(a)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    )}
-                  </RowActions>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-        {query.pagination}
-      </section>
-      <div className="page-tip">
-        <ArrowUpRight size={17} />
-        <span>
-          Booking availability follows each {labels.provider}’s service
-          assignments, weekly hours and dated changes.
-        </span>
+        ))}
       </div>
+      <ErrorNotice error={summary.error} />
+      <section className="schedule-panel" aria-label="Appointment schedule">
+        <div className="schedule-controls">
+          <div
+            className="schedule-switch"
+            role="group"
+            aria-label="Appointment view"
+          >
+            {views.map(({ label, icon: Icon }) => (
+              <button
+                key={label}
+                aria-pressed={view === label}
+                onClick={() => setView(label)}
+              >
+                <Icon size={16} aria-hidden="true" /> {label}
+              </button>
+            ))}
+          </div>
+          <div className="schedule-filters">
+            <select
+              aria-label={`Filter by ${labels.provider}`}
+              value={provider}
+              onChange={(event) => {
+                setProvider(event.target.value);
+                list.resetPage();
+              }}
+            >
+              <option value="">All {labels.provider}s</option>
+              {refs.providers.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by status"
+              value={status}
+              onChange={(event) => {
+                setStatus(event.target.value);
+                list.resetPage();
+              }}
+            >
+              <option value="">All statuses</option>
+              <option value="booked">Booked</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+            <button
+              className="icon-button"
+              aria-label="Refresh appointments"
+              title="Refresh appointments"
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              <RefreshCw size={16} />
+            </button>
+          </div>
+        </div>
+        <div className="schedule-navigation">
+          {paginated ? (
+            <span className="schedule-week-title">
+              Most recently created first
+            </span>
+          ) : (
+            <>
+              <div className="schedule-week-controls">
+                <button onClick={() => setSelectedWeek(null)}>Today</button>
+                <div>
+                  <button
+                    className="icon-button"
+                    aria-label="Previous week"
+                    disabled={invalidTimezone}
+                    onClick={() =>
+                      setSelectedWeek(
+                        week.start.minus({ weeks: 1 }).toISODate(),
+                      )
+                    }
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <button
+                    className="icon-button"
+                    aria-label="Next week"
+                    disabled={invalidTimezone}
+                    onClick={() => setSelectedWeek(week.end.toISODate())}
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+                </div>
+              </div>
+              <span className="schedule-week-title" role="status">
+                {business.data && !invalidTimezone
+                  ? weekLabel
+                  : "Weekly schedule"}
+              </span>
+            </>
+          )}
+          <span className="schedule-zone">
+            <Clock3 size={14} aria-hidden="true" /> {labels.zone}
+          </span>
+        </div>
+        <div
+          className={`schedule-content schedule-content-${view.toLowerCase()}`}
+          aria-busy={loading && !error && !invalidTimezone}
+        >
+          <ErrorNotice
+            error={
+              error ||
+              (invalidTimezone
+                ? "The business timezone is missing or invalid."
+                : null)
+            }
+          />
+          {invalidTimezone || (!query.data && error) ? null : loading ? (
+            <Loading />
+          ) : view === "Calendar" ? (
+            <WeekCalendar
+              {...viewProps}
+              days={week.days}
+              empty={!appointments.length && empty}
+            />
+          ) : !appointments.length ? (
+            empty
+          ) : view === "Agenda" ? (
+            <AppointmentAgenda {...viewProps} start={week.start} />
+          ) : (
+            <AppointmentList {...viewProps} {...management} labels={labels} />
+          )}
+        </div>
+        {paginated && list.pagination}
+      </section>
+      {selectedRecord && (
+        <AppointmentDetails
+          appointment={selectedRecord}
+          info={describe(selectedRecord)}
+          labels={labels}
+          zone={labels.zone}
+          close={() => setSelected(null)}
+          {...management}
+        />
+      )}
       {edit && (
         <AppointmentForm
           record={edit === "new" ? undefined : edit}
           close={() => setEdit(null)}
+          onSaved={saved}
         />
-      )}{" "}
+      )}
       {cancel && (
         <Confirm
           title="Cancel this appointment?"
           close={() => setCancel(null)}
           action={async () => {
-            await api(`/appointments/${cancel.id}/cancel`, json("POST"));
-            await cache.invalidateQueries();
+            const updated = await api<Appointment>(
+              `/appointments/${cancel.id}/cancel`,
+              json("POST"),
+            );
+            await saved(updated);
           }}
           label="Cancel appointment"
           danger
@@ -168,20 +379,21 @@ export default function Appointments() {
           another booking.
         </Confirm>
       )}
-    </>
+    </div>
   );
 }
 function AppointmentForm({
   record,
   close,
+  onSaved,
 }: {
   record?: Appointment;
   close: () => void;
+  onSaved: (value: Appointment) => Promise<void>;
 }) {
   const api = useWorkspaceApi();
   const refs = useReferences();
   const labels = useLabels();
-  const cache = useQueryClient();
   const [service, setService] = useState(record?.service_id || "");
   const [provider, setProvider] = useState(record?.provider_id || "");
   const [day, setDay] = useState(
@@ -225,7 +437,7 @@ function AppointmentForm({
           setBusy(true);
           setError(undefined);
           try {
-            await api(
+            const updated = await api<Appointment>(
               record ? `/appointments/${record.id}` : "/appointments",
               json(
                 record ? "PATCH" : "POST",
@@ -239,7 +451,7 @@ function AppointmentForm({
                     },
               ),
             );
-            await cache.invalidateQueries();
+            await onSaved(updated);
             close();
           } catch (err) {
             setError(err);

@@ -1,0 +1,25 @@
+{
+  "name": "assistly-showcase",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "still": "remotion still src/index.ts AssistlyBrandPreview out/assistly-preview.png --frame=60",
+    "render": "remotion render src/index.ts AssistlyProductLaunch out/assistly-product-launch.mp4"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.545"
+  },
+  "devDependencies": {
+    "@remotion/cli": "4.0.545",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.7.3",
+    "zod": "4.6.7"
+  }
+}

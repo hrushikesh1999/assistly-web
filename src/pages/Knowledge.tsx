@@ -1,9 +1,20 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileText, Search, Upload, Trash2, Pencil } from "lucide-react";
+import { DateTime } from "luxon";
+import {
+  ChevronDown,
+  File,
+  FileCode2,
+  FileText,
+  Pencil,
+  Search,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { json } from "../api";
 import { useWorkspaceApi } from "../workspaceApi";
 import { useDemoWorkspace } from "../demo/context";
+import { useLabels } from "../data";
 import type { FAQ, KnowledgeDocument, SearchResult } from "../types";
 import {
   AddButton,
@@ -16,41 +27,143 @@ import {
   Modal,
   Notice,
   PageHeader,
-  RowActions,
   Submit,
-  Table,
   usePage,
 } from "../ui";
+import "./knowledge.css";
+
+function FAQCard({
+  faq,
+  edit,
+  remove,
+}: {
+  faq: FAQ;
+  edit: () => void;
+  remove: () => void;
+}) {
+  return (
+    <article className="knowledge-faq">
+      <details>
+        <summary>
+          <ChevronDown size={17} aria-hidden="true" />
+          <span>{faq.question}</span>
+        </summary>
+        <p>{faq.answer}</p>
+      </details>
+      <div className="knowledge-faq-actions">
+        <button
+          className="icon-button"
+          title="Edit FAQ"
+          aria-label={`Edit FAQ: ${faq.question}`}
+          onClick={edit}
+        >
+          <Pencil size={15} aria-hidden="true" />
+        </button>
+        <button
+          className="icon-button text-danger"
+          title="Delete FAQ"
+          aria-label={`Delete FAQ: ${faq.question}`}
+          onClick={remove}
+        >
+          <Trash2 size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function DocumentCard({
+  row,
+  zone,
+  remove,
+}: {
+  row: KnowledgeDocument;
+  zone: string;
+  remove: () => void;
+}) {
+  const extension = /\.([^.]+)$/.exec(row.name)?.[1].toLowerCase();
+  const added = DateTime.fromISO(row.created_at).setZone(zone);
+  const format =
+    extension === "pdf"
+      ? { icon: FileText, label: "PDF" }
+      : extension === "md"
+        ? { icon: FileCode2, label: "Markdown" }
+        : { icon: File, label: extension === "txt" ? "Text file" : "Document" };
+  const tone =
+    row.status === "ready"
+      ? "green"
+      : ["pending", "processing", "indexing"].includes(row.status)
+        ? "amber"
+        : "gray";
+  return (
+    <article className="knowledge-document">
+      <div className="knowledge-document-top">
+        <span className="knowledge-icon">
+          <format.icon size={19} aria-hidden="true" />
+        </span>
+        {row.status && <Badge tone={tone}>{row.status}</Badge>}
+      </div>
+      <h3 title={row.name}>{row.name}</h3>
+      <p>
+        {format.label}
+        {added.isValid && (
+          <>
+            {" "}
+            ·{" "}
+            <time dateTime={row.created_at}>
+              {added.toFormat("d LLL yyyy")}
+            </time>
+          </>
+        )}
+      </p>
+      <footer>
+        <button
+          className="text-danger"
+          aria-label={`Delete ${row.name}`}
+          onClick={remove}
+        >
+          <Trash2 size={14} aria-hidden="true" /> Delete
+        </button>
+      </footer>
+    </article>
+  );
+}
+
 export default function Knowledge() {
   const api = useWorkspaceApi();
   const demo = useDemoWorkspace();
+  const { zone } = useLabels();
   const [tab, setTab] = useState("faqs");
   const [edit, setEdit] = useState<FAQ | "new" | null>(null);
   const [remove, setRemove] = useState<FAQ | KnowledgeDocument | null>(null);
+  const showingFAQ = tab === "faqs";
   const query = usePage<FAQ | KnowledgeDocument>(
-    `/knowledge/${tab === "faqs" ? "faqs" : "documents"}`,
+    `/knowledge/${showingFAQ ? "faqs" : "documents"}`,
+    { enabled: tab !== "search" },
   );
   const cache = useQueryClient();
   return (
-    <>
+    <div className="knowledge-page workspace-scroll-page">
       <PageHeader
         title="Knowledge"
-        description="Manage FAQs, documents and the answers your assistant uses."
+        description="Manage the FAQs and documents your assistant uses to answer questions."
         action={
-          tab === "faqs" ? (
+          showingFAQ ? (
             <AddButton onClick={() => setEdit("new")}>Add FAQ</AddButton>
           ) : undefined
         }
       />
-      <div className="tabs">
+      <div className="tabs" role="group" aria-label="Knowledge view">
         <button
-          className={tab === "faqs" ? "active" : ""}
+          className={showingFAQ ? "active" : ""}
+          aria-pressed={showingFAQ}
           onClick={() => setTab("faqs")}
         >
           FAQs
         </button>
         <button
           className={tab === "documents" ? "active" : ""}
+          aria-pressed={tab === "documents"}
           onClick={() => setTab("documents")}
         >
           Documents
@@ -58,103 +171,80 @@ export default function Knowledge() {
         {!demo && (
           <button
             className={tab === "search" ? "active" : ""}
+            aria-pressed={tab === "search"}
             onClick={() => setTab("search")}
           >
-            <Search size={15} /> Test search
+            <Search size={15} aria-hidden="true" /> Test search
           </button>
         )}
       </div>
       {tab === "search" ? (
         <SearchKnowledge />
       ) : (
-        <>
-          {tab === "documents" && !demo && <UploadDocument />}
-          <section className="panel">
-            <div className="panel-heading">
-              <h2>
-                {tab === "faqs"
-                  ? "Frequently asked questions"
-                  : "Your documents"}
-              </h2>
-              <span className="quiet small">
-                {tab === "faqs"
-                  ? "Changes are available immediately"
-                  : demo
-                    ? "Sample documents used by the assistant"
-                    : "Replace a document by deleting and uploading again"}
-              </span>
-            </div>
+        <section
+          className="knowledge-library"
+          aria-label={
+            showingFAQ ? "Frequently asked questions" : "Your documents"
+          }
+        >
+          <div
+            key={tab}
+            className="workspace-scroll-body knowledge-library-body"
+            role="region"
+            aria-label={showingFAQ ? "FAQ list" : "Document library"}
+            tabIndex={0}
+          >
+            {!showingFAQ && !demo && <UploadDocument />}
             <ErrorNotice error={query.error} />
             {query.isPending ? (
               <Loading />
-            ) : !query.data?.length ? (
-              <Empty>
-                {tab === "documents" && demo ? (
-                  "There are no documents in this workspace."
-                ) : (
-                  <>
-                    Add {tab === "faqs" ? "an FAQ" : "a document"} to help your
-                    assistant answer questions.
-                  </>
-                )}
-              </Empty>
-            ) : (
-              <Table
-                headings={
-                  tab === "faqs"
-                    ? ["Question & answer", "Actions"]
-                    : ["Document", "Status", "Actions"]
+            ) : query.data?.length ? (
+              <div
+                className={
+                  showingFAQ ? "knowledge-faq-list" : "knowledge-document-grid"
                 }
               >
-                {query.data.map((row) => (
-                  <tr key={row.id}>
-                    {"question" in row ? (
-                      <td className="faq-cell">
-                        <strong>{row.question}</strong>
-                        <p>{row.answer}</p>
-                      </td>
-                    ) : (
-                      <>
-                        <td>
-                          <div className="inline">
-                            <FileText size={18} />
-                            <strong>{row.name}</strong>
-                          </div>
-                        </td>
-                        <td>
-                          <Badge tone="green">{row.status}</Badge>
-                        </td>
-                      </>
-                    )}
-                    <td>
-                      <RowActions>
-                        {"question" in row && (
-                          <button onClick={() => setEdit(row)}>
-                            <Pencil size={14} /> Edit
-                          </button>
-                        )}
-                        <button
-                          className="text-danger"
-                          onClick={() => setRemove(row)}
-                        >
-                          <Trash2 size={14} /> Delete
-                        </button>
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </Table>
+                {query.data.map((row) =>
+                  "question" in row ? (
+                    <FAQCard
+                      key={row.id}
+                      faq={row}
+                      edit={() => setEdit(row)}
+                      remove={() => setRemove(row)}
+                    />
+                  ) : (
+                    <DocumentCard
+                      key={row.id}
+                      row={row}
+                      zone={zone}
+                      remove={() => setRemove(row)}
+                    />
+                  ),
+                )}
+              </div>
+            ) : (
+              !query.error && (
+                <div className="knowledge-empty">
+                  <Empty>
+                    {showingFAQ
+                      ? "Add an FAQ to help your assistant answer common questions."
+                      : demo
+                        ? "There are no documents in this workspace."
+                        : "Upload a document to add it to your assistant’s knowledge."}
+                  </Empty>
+                </div>
+              )
             )}
-            {query.pagination}
-          </section>
-        </>
+          </div>
+          {query.pagination}
+        </section>
       )}
       {edit && (
         <FAQForm
           record={edit === "new" ? undefined : edit}
           close={() => setEdit(null)}
         />
-      )}{" "}
+      )}
       {remove && (
         <Confirm
           title={`Delete ${"question" in remove ? "FAQ" : "document"}?`}
@@ -172,7 +262,7 @@ export default function Knowledge() {
           This content will no longer be available to your assistant.
         </Confirm>
       )}
-    </>
+    </div>
   );
 }
 function FAQForm({ record, close }: { record?: FAQ; close: () => void }) {
@@ -241,14 +331,14 @@ function UploadDocument() {
   const [error, setError] = useState<unknown>();
   const [saved, setSaved] = useState(false);
   return (
-    <section className="panel upload-panel">
-      <span className="section-icon">
-        <Upload size={24} />
+    <section className="knowledge-upload">
+      <span className="knowledge-icon">
+        <Upload size={21} aria-hidden="true" />
       </span>
       <div>
-        <h2>Add business knowledge</h2>
+        <h2>Add a document</h2>
         <p className="quiet small">
-          UTF-8 TXT, Markdown or text PDFs · up to 5 MB, 100 pages and 200,000
+          UTF-8 TXT, Markdown or text PDFs. Up to 5 MB, 100 pages and 200,000
           characters. Scanned PDFs need OCR.
         </p>
         <form
@@ -280,7 +370,7 @@ function UploadDocument() {
             }
           }}
         >
-          <div className="inline wrap">
+          <div className="knowledge-input-row">
             <input
               aria-label="Document file"
               name="file"
@@ -312,54 +402,90 @@ function SearchKnowledge() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   return (
-    <section className="panel form-section">
-      <h2>See what your assistant can find</h2>
-      <p className="quiet">
-        Search FAQ text and related passages from your documents.
-      </p>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const data = new FormData(e.currentTarget);
-          setBusy(true);
-          setError(undefined);
-          setResults(null);
-          try {
-            setResults(
-              await api<SearchResult[]>(
-                `/knowledge/search?query=${encodeURIComponent(String(data.get("query")))}`,
-              ),
-            );
-          } catch (err) {
-            setError(err);
-          } finally {
-            setBusy(false);
-          }
-        }}
+    <section className="knowledge-search">
+      <div className="knowledge-search-form">
+        <span className="knowledge-icon">
+          <Search size={20} aria-hidden="true" />
+        </span>
+        <div>
+          <h2>Search your knowledge</h2>
+          <p>See which FAQs and document passages your assistant can find.</p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              setBusy(true);
+              setError(undefined);
+              setResults(null);
+              try {
+                setResults(
+                  await api<SearchResult[]>(
+                    `/knowledge/search?query=${encodeURIComponent(String(data.get("query")))}`,
+                  ),
+                );
+              } catch (err) {
+                setError(err);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label htmlFor="knowledge-query">Search question</label>
+            <div className="knowledge-input-row">
+              <input
+                id="knowledge-query"
+                name="query"
+                type="search"
+                required
+                maxLength={2000}
+                placeholder="Enter a customer question"
+              />
+              <Submit busy={busy}>Search knowledge</Submit>
+            </div>
+          </form>
+        </div>
+      </div>
+      <div
+        className="knowledge-results workspace-scroll-body"
+        role="region"
+        aria-label="Knowledge search results"
+        tabIndex={0}
+        aria-live="polite"
+        aria-busy={busy}
       >
-        <Field label="Search question">
-          <input
-            name="query"
-            required
-            maxLength={2000}
-            placeholder="What should a customer know before their visit?"
-          />
-        </Field>
-        <Submit busy={busy}>Search knowledge</Submit>
-      </form>
-      <ErrorNotice error={error} />
-      {results?.length === 0 && (
-        <Empty>
-          No matching knowledge found. Try different wording or add relevant
-          content.
-        </Empty>
-      )}
-      {results?.map((r, i) => (
-        <article className="search-result" key={r.chunk_id || r.id || i}>
-          <Badge>{r.source}</Badge>
-          <p>{r.content}</p>
-        </article>
-      ))}
+        <ErrorNotice error={error} />
+        {busy ? (
+          <Loading />
+        ) : results?.length ? (
+          <>
+            <h3>
+              {results.length} {results.length === 1 ? "result" : "results"}
+            </h3>
+            {results.map((result, index) => (
+              <article
+                className="knowledge-result"
+                key={result.chunk_id || result.id || index}
+              >
+                <div className="knowledge-result-source">
+                  <FileText size={15} aria-hidden="true" />
+                  {result.source === "faq" ? "FAQ" : result.source}
+                </div>
+                <p>{result.content}</p>
+              </article>
+            ))}
+          </>
+        ) : (
+          !error && (
+            <div className="knowledge-empty">
+              <Empty>
+                {results
+                  ? "No matching knowledge found. Try different wording."
+                  : "Search to see matching answers and passages here."}
+              </Empty>
+            </div>
+          )
+        )}
+      </div>
     </section>
   );
 }

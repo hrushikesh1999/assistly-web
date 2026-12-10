@@ -161,7 +161,7 @@ it("verifies access, spends the last turn, confirms a booking, and restores the 
   const fetcher = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input, options) => {
-      const { pathname } = new URL(
+      const { pathname, searchParams } = new URL(
         String(input),
         "https://showcase.example.test",
       );
@@ -261,9 +261,15 @@ it("verifies access, spends the last turn, confirms a booking, and restores the 
       }
       expect(token).toBeNull();
       if (path === "/business") return response(business);
+      if (path === "/appointments/summary")
+        return response({
+          today_scheduled: 0,
+          upcoming: action?.status === "confirmed" ? 1 : 0,
+          cancelled_this_week: 0,
+        });
       if (path === "/appointments")
         return response(
-          action?.status === "confirmed"
+          action?.status === "confirmed" && !searchParams.has("range_start")
             ? [
                 {
                   ...action.result,
@@ -311,7 +317,7 @@ it("verifies access, spends the last turn, confirms a booking, and restores the 
   await screen.findByText("The verification code is incorrect.");
   change("Verification code", "042719");
   fireEvent.click(screen.getByRole("button", { name: "Verify and open demo" }));
-  await screen.findByText("No appointments yet.");
+  await screen.findByText("No appointments this week");
 
   fireEvent.click(screen.getByRole("link", { name: "Chat" }));
   const composer = await screen.findByRole("textbox", { name: "Your message" });
@@ -332,6 +338,8 @@ it("verifies access, spends the last turn, confirms a booking, and restores the 
   fireEvent.click(confirm);
   await screen.findAllByText("Booking confirmed");
   fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Appointments" }));
+  fireEvent.click(await screen.findByRole("button", { name: "List" }));
   expect(
     (await screen.findByRole("link", { name: "+919876543210" })).getAttribute(
       "href",
@@ -340,6 +348,7 @@ it("verifies access, spends the last turn, confirms a booking, and restores the 
   initial.unmount();
 
   const restored = open("/demo/dashboard/appointments");
+  fireEvent.click(await screen.findByRole("button", { name: "List" }));
   await screen.findByText("Example Patient");
   expect(sessionStorage.getItem("assistly.admin")).toBe("existing-admin");
   expect(visitorStorage.getItem).not.toHaveBeenCalled();

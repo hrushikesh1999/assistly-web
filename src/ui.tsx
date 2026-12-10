@@ -127,10 +127,12 @@ export function Modal({
   title,
   children,
   close,
+  className,
 }: {
   title: string;
   children: ReactNode;
   close: () => void;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -146,6 +148,7 @@ export function Modal({
   return (
     <dialog
       ref={ref}
+      className={className}
       aria-labelledby={titleId}
       onKeyDown={(event) => {
         if (event.key !== "Tab" || event.defaultPrevented) return;
@@ -237,38 +240,44 @@ export function Confirm({
     </Modal>
   );
 }
-export function usePage<T>(path: string) {
+export function usePage<T>(
+  path: string,
+  { filters = "", limit = 25, enabled = true } = {},
+) {
   const api = useWorkspaceApi();
   const [page, setPage] = useState({ path, offset: 0 });
   const offset = page.path === path ? page.offset : 0;
-  const setOffset = (fn: (previous: number) => number) =>
-    setPage({ path, offset: fn(offset) });
+  const setOffset = (value: number) => setPage({ path, offset: value });
+  const params = new URLSearchParams(filters);
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
   const query = useQuery({
-    queryKey: ["list", path, offset],
-    queryFn: () => api<T[]>(`${path}?limit=25&offset=${offset}`),
+    queryKey: ["list", path, filters, limit, offset],
+    queryFn: ({ signal }) => api<T[]>(`${path}?${params}`, { signal }),
+    enabled,
   });
   const pagination = (
     <div className="pagination">
-      <span>Page {offset / 25 + 1}</span>
+      <span>Page {offset / limit + 1}</span>
       <div>
         <button
           aria-label="Previous page"
           disabled={offset === 0 || query.isFetching}
-          onClick={() => setOffset((n) => n - 25)}
+          onClick={() => setOffset(offset - limit)}
         >
           <ChevronLeft size={16} /> Previous
         </button>
         <button
           aria-label="Next page"
-          disabled={(query.data?.length || 0) < 25 || query.isFetching}
-          onClick={() => setOffset((n) => n + 25)}
+          disabled={(query.data?.length || 0) < limit || query.isFetching}
+          onClick={() => setOffset(offset + limit)}
         >
           Next <ChevronRight size={16} />
         </button>
       </div>
     </div>
   );
-  return { ...query, pagination };
+  return { ...query, pagination, resetPage: () => setOffset(0) };
 }
 export function Table({
   headings,

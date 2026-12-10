@@ -1,0 +1,110 @@
+.closing-stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+
+.closing-recap h1 {
+  margin: 0 0 65px;
+  color: #242321;
+  font-size: 110px;
+  line-height: 1.05;
+  letter-spacing: -0.046em;
+  font-weight: 650;
+}
+
+.closing-recap h1 em {
+  color: #ad4328;
+  font-style: normal;
+}
+
+.closing-capabilities {
+  display: flex;
+  position: relative;
+  justify-content: center;
+  gap: 18px;
+}
+
+.closing-capability-line {
+  position: absolute;
+  top: 50%;
+  inset-inline: 128px;
+  height: 1px;
+  background: #c79583;
+}
+
+.closing-capability {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 260px;
+  height: 84px;
+  border: 1px solid #dedad4;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 13px 32px #2423210b;
+  color: #242321;
+  font-size: 27px;
+  font-weight: 600;
+}
+
+.closing-capability span {
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 45px;
+  border-radius: 12px;
+  background: #f5e7df;
+  color: #ad4328;
+}
+
+.closing-capability svg {
+  width: 24px;
+  height: 24px;
+}
+
+.closing-statement {
+  margin: 0;
+  color: #f7f5f2;
+  font-size: 110px;
+  line-height: 1.02;
+  letter-spacing: -0.049em;
+  font-weight: 550;
+}
+
+.closing-statement span,
+.closing-statement strong {
+  display: block;
+}
+
+.closing-statement strong {
+  margin-top: 12px;
+  color: #e58c6c;
+  font-size: 222px;
+  font-weight: 680;
+}
+
+.closing-signature p {
+  margin: 33px 0 0;
+  color: #242321;
+  font-size: 51px;
+  line-height: 1.1;
+  font-weight: 550;
+  letter-spacing: -0.034em;
+}
+
+.closing-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 46px;
+  padding-top: 14px;
+  border-top: 1px solid #c79583;
+  color: #ad4328;
+  font-size: 29px;
+  font-weight: 600;
+}

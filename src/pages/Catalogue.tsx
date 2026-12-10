@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, Clock3, Pencil } from "lucide-react";
-import { json } from "../api";
+import {
+  CalendarClock,
+  Clock3,
+  Layers3,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { allPages, json } from "../api";
 import { useWorkspaceApi } from "../workspaceApi";
 import { useLabels, useReferences } from "../data";
 import { formatTime, localISO } from "../time";
@@ -16,106 +23,310 @@ import {
   Loading,
   Modal,
   PageHeader,
-  RowActions,
   Submit,
-  Table,
   usePage,
 } from "../ui";
+import "./catalogue.css";
+
+const weekdays = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
+
+function useProviderHours(id: string) {
+  const api = useWorkspaceApi();
+  return useQuery({
+    queryKey: ["hours", id],
+    queryFn: ({ signal }) => api<Hours[]>(`/providers/${id}/hours`, { signal }),
+    staleTime: 30_000,
+  });
+}
+
+function Status({ active }: { active: boolean }) {
+  return (
+    <Badge tone={active ? "green" : "gray"}>
+      {active ? "Active" : "Inactive"}
+    </Badge>
+  );
+}
+
+function ServiceCard({
+  service,
+  edit,
+}: {
+  service: Service;
+  edit: () => void;
+}) {
+  const price = new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency: service.currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(service.price));
+  return (
+    <article className="catalogue-card catalogue-service">
+      <div className="catalogue-card-top">
+        <span className="catalogue-icon">
+          <Layers3 size={18} aria-hidden="true" />
+        </span>
+        <Status active={service.active} />
+      </div>
+      <h2>{service.name}</h2>
+      {service.description && (
+        <p className="catalogue-description" title={service.description}>
+          {service.description}
+        </p>
+      )}
+      <div className="catalogue-card-footer">
+        <div className="catalogue-facts">
+          <strong>{price}</strong>
+          <span>
+            <Clock3 size={13} aria-hidden="true" /> {service.duration_minutes}{" "}
+            min
+          </span>
+        </div>
+        <button aria-label={`Edit ${service.name}`} onClick={edit}>
+          <Pencil size={14} aria-hidden="true" /> Edit
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function WeeklyHours({ id }: { id: string }) {
+  const hours = useProviderHours(id);
+  const displayTime = (time: string) =>
+    time.replace(/^(\d{2}:\d{2}):00(?:\.0+)?$/, "$1");
+  const days = weekdays.map((day, index) => ({
+    day,
+    windows: (hours.data ?? [])
+      .filter(({ weekday }) => weekday === index)
+      .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+      .map(
+        ({ starts_at, ends_at }) =>
+          `${displayTime(starts_at)}–${displayTime(ends_at)}`,
+      ),
+  }));
+  const groups = new Map<string, string[]>();
+  for (const { day, windows } of days) {
+    if (!windows.length) continue;
+    const key = windows.join(", ");
+    groups.set(key, [...(groups.get(key) ?? []), day.slice(0, 3)]);
+  }
+
+  return (
+    <div className="catalogue-weekly">
+      <h3>Weekly hours</h3>
+      {hours.isPending ? (
+        <p role="status">Loading hours…</p>
+      ) : !hours.data ? (
+        <p>Weekly hours unavailable.</p>
+      ) : (
+        <>
+          <ul
+            className="catalogue-week"
+            aria-label="Monday to Sunday working hours"
+          >
+            {days.map(({ day, windows }) => (
+              <li
+                key={day}
+                data-working={windows.length > 0}
+                title={`${day}: ${windows.join(", ") || "Unavailable"}`}
+              >
+                <span aria-hidden="true">{day.slice(0, 2)}</span>
+                <span className="catalogue-day-label">
+                  {day}: {windows.join(", ") || "Unavailable"}
+                </span>
+                <span className="catalogue-day-mark" aria-hidden="true" />
+              </li>
+            ))}
+          </ul>
+          {groups.size ? (
+            <dl className="catalogue-hours">
+              {[...groups].map(([time, days]) => (
+                <div key={time}>
+                  <dt>{days.join(", ")}</dt>
+                  <dd>{time}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p>No weekly hours set.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ProviderCard({
+  provider,
+  services,
+  servicesLoading,
+  edit,
+  schedule,
+}: {
+  provider: Provider;
+  services?: Map<string, string>;
+  servicesLoading: boolean;
+  edit: () => void;
+  schedule: () => void;
+}) {
+  const words = provider.name
+    .trim()
+    .replace(/^(?:dr|mr|mrs|ms|prof)\.?\s+/i, "")
+    .split(/\s+/);
+  const initials = [words[0], ...(words.length > 1 ? [words.at(-1)] : [])]
+    .map((word) => Array.from(word || "")[0])
+    .join("")
+    .toLocaleUpperCase();
+  const assigned = provider.service_ids.flatMap((id) => {
+    const name = services?.get(id);
+    return name ? [{ id, name }] : [];
+  });
+  return (
+    <article className="catalogue-card catalogue-provider">
+      <div className="catalogue-card-top">
+        <span className="catalogue-icon catalogue-avatar" aria-hidden="true">
+          {initials}
+        </span>
+        <div className="catalogue-person">
+          <h2>{provider.name}</h2>
+          <Status active={provider.active} />
+        </div>
+      </div>
+      <div className="catalogue-assignments">
+        <h3>Assigned services</h3>
+        {assigned.length ? (
+          <ul className="catalogue-tags">
+            {assigned.map(({ id, name }) => (
+              <li key={id}>{name}</li>
+            ))}
+          </ul>
+        ) : (
+          <p>
+            {!provider.service_ids.length
+              ? "No services assigned."
+              : servicesLoading
+                ? "Loading services…"
+                : "Service names unavailable."}
+          </p>
+        )}
+      </div>
+      <WeeklyHours id={provider.id} />
+      <div className="catalogue-card-footer">
+        <button aria-label={`Schedule for ${provider.name}`} onClick={schedule}>
+          <CalendarClock size={15} aria-hidden="true" /> Schedule
+        </button>
+        <button aria-label={`Edit ${provider.name}`} onClick={edit}>
+          <Pencil size={14} aria-hidden="true" /> Edit
+        </button>
+      </div>
+    </article>
+  );
+}
+
 export default function Catalogue() {
   const [tab, setTab] = useState("services");
   const [edit, setEdit] = useState<Service | Provider | "new" | null>(null);
   const [schedule, setSchedule] = useState<Provider | null>(null);
   const labels = useLabels();
+  const api = useWorkspaceApi();
+  const showingServices = tab === "services";
   const query = usePage<Service | Provider>(
-    tab === "services" ? "/services" : "/providers",
+    showingServices ? "/services" : "/providers",
   );
+  const services = useQuery({
+    queryKey: ["references", "services"],
+    queryFn: () => allPages<Service>("/services", api),
+    enabled: !showingServices,
+  });
+  const names =
+    services.data && new Map(services.data.map(({ id, name }) => [id, name]));
   return (
-    <>
+    <div className="catalogue-page workspace-scroll-page">
       <PageHeader
         title="Services & team"
-        description="What you offer, who delivers it and when they’re available."
+        description="What you offer, who delivers it and when they're available."
         action={
           <AddButton onClick={() => setEdit("new")}>
-            Add {tab === "services" ? "service" : labels.provider}
+            Add {showingServices ? "service" : labels.provider}
           </AddButton>
         }
       />
-      <div className="tabs">
+      <div className="tabs" role="group" aria-label="Catalogue view">
         <button
-          className={tab === "services" ? "active" : ""}
+          className={showingServices ? "active" : ""}
+          aria-pressed={showingServices}
           onClick={() => setTab("services")}
         >
           Services
         </button>
         <button
-          className={tab === "providers" ? "active" : ""}
+          className={!showingServices ? "active" : ""}
+          aria-pressed={!showingServices}
           onClick={() => setTab("providers")}
         >
           {labels.provider}s
         </button>
       </div>
-      <section className="panel">
-        <div className="panel-heading">
-          <h2>
-            {tab === "services" ? "Your services" : `Your ${labels.provider}s`}
-          </h2>
-          <span className="quiet small">Manage your catalogue</span>
+      <section
+        className="catalogue-content"
+        aria-label={
+          showingServices ? "Your services" : `Your ${labels.provider}s`
+        }
+      >
+        <div
+          key={tab}
+          className="workspace-scroll-body"
+          role="region"
+          aria-label={
+            showingServices ? "Service cards" : `${labels.provider} cards`
+          }
+          tabIndex={0}
+        >
+          <ErrorNotice
+            error={query.error || (!showingServices && services.error)}
+          />
+          {query.isPending ? (
+            <Loading />
+          ) : query.data?.length ? (
+            <div
+              className={`catalogue-grid ${showingServices ? "catalogue-grid-services" : ""}`}
+            >
+              {query.data.map((row) =>
+                "service_ids" in row ? (
+                  <ProviderCard
+                    key={row.id}
+                    provider={row}
+                    services={names}
+                    servicesLoading={services.isPending}
+                    edit={() => setEdit(row)}
+                    schedule={() => setSchedule(row)}
+                  />
+                ) : (
+                  <ServiceCard
+                    key={row.id}
+                    service={row}
+                    edit={() => setEdit(row)}
+                  />
+                ),
+              )}
+            </div>
+          ) : (
+            !query.error && (
+              <Empty>
+                Add your first {showingServices ? "service" : labels.provider}{" "}
+                to get started.
+              </Empty>
+            )
+          )}
         </div>
-        <ErrorNotice error={query.error} />
-        {query.isPending ? (
-          <Loading />
-        ) : !query.data?.length ? (
-          <Empty>
-            Add your first {tab === "services" ? "service" : labels.provider} to
-            get started.
-          </Empty>
-        ) : (
-          <Table
-            headings={
-              tab === "services"
-                ? ["Service", "Duration", "Price", "Status", "Actions"]
-                : ["Name", "Status", "Actions"]
-            }
-          >
-            {query.data.map((row) => (
-              <tr key={row.id}>
-                <td>
-                  <strong>{row.name}</strong>
-                  {"description" in row && (
-                    <small className="cell-description">
-                      {row.description}
-                    </small>
-                  )}
-                </td>
-                {"duration_minutes" in row && (
-                  <>
-                    <td>{row.duration_minutes} min</td>
-                    <td>
-                      {row.currency} {Number(row.price).toFixed(2)}
-                    </td>
-                  </>
-                )}
-                <td>
-                  <Badge tone={row.active ? "green" : "gray"}>
-                    {row.active ? "Active" : "Inactive"}
-                  </Badge>
-                </td>
-                <td>
-                  <RowActions>
-                    {"service_ids" in row && (
-                      <button onClick={() => setSchedule(row)}>
-                        <Clock3 size={15} /> Schedule
-                      </button>
-                    )}
-                    <button onClick={() => setEdit(row)}>
-                      <Pencil size={14} /> Edit
-                    </button>
-                  </RowActions>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
         {query.pagination}
       </section>
       {edit && (
@@ -125,13 +336,14 @@ export default function Catalogue() {
           record={edit === "new" ? undefined : edit}
           close={() => setEdit(null)}
         />
-      )}{" "}
+      )}
       {schedule && (
         <Schedule provider={schedule} close={() => setSchedule(null)} />
       )}
-    </>
+    </div>
   );
 }
+
 function CatalogueForm({
   kind,
   record,
@@ -286,10 +498,7 @@ function Schedule({
   close: () => void;
 }) {
   const api = useWorkspaceApi();
-  const hours = useQuery({
-    queryKey: ["hours", provider.id],
-    queryFn: () => api<Hours[]>(`/providers/${provider.id}/hours`),
-  });
+  const hours = useProviderHours(provider.id);
   const exceptions = useQuery({
     queryKey: ["exceptions", provider.id],
     queryFn: () => api<Exception[]>(`/providers/${provider.id}/exceptions`),
@@ -372,15 +581,7 @@ function HoursForm({
                 )
               }
             >
-              {[
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-                "Sunday",
-              ].map((d, n) => (
+              {weekdays.map((d, n) => (
                 <option value={n} key={d}>
                   {d}
                 </option>
@@ -481,7 +682,7 @@ function Exceptions({
                 {r.available ? "Extra availability" : "Blocked"}
               </Badge>
               <p>
-                {formatTime(r.starts_at, zone)} → {formatTime(r.ends_at, zone)}
+                {formatTime(r.starts_at, zone)} – {formatTime(r.ends_at, zone)}
               </p>
             </div>
             <button
