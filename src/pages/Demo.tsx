@@ -7,6 +7,7 @@ import { contactUrl } from "../demo/access";
 import DemoFilm from "../demo/DemoFilm";
 import DemoCapabilities from "./DemoCapabilities";
 import { DemoHeroBackdrop, DemoWorkflow } from "./DemoHeroVisuals";
+import DemoIndustries from "./DemoIndustries";
 import "./demo.css";
 
 const DemoWorkspace = lazy(() => import("./DemoWorkspace"));
@@ -130,6 +131,8 @@ export default function Demo({ liveDemo }: { liveDemo: LiveDemo }) {
         </section>
 
         <DemoCapabilities />
+
+        <DemoIndustries />
 
         <section
           className="demo-workspace"

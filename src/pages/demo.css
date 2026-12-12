@@ -1,5 +1,7 @@
 .assistly-demo {
   --demo-header-height: 68px;
+  --demo-section-space: clamp(38px, min(7.4svh, 7vw), 94px);
+  --demo-heading-gap: clamp(22px, min(3.5vw, 3.6svh), 42px);
   --demo-paper: #fbf8f3;
   --demo-line: #e8dfd5;
   --demo-dark: #262320;
@@ -326,7 +328,7 @@
 }
 
 .demo-flow-assistly .demo-wordmark {
-  font-size: clamp(22px, 2.85vw, 39px);
+  font-size: clamp(16px, 1.8vw, 26px);
 }
 
 .demo-flow-arrow {
@@ -379,13 +381,13 @@
 }
 
 .demo-video-section {
-  padding-block: clamp(48px, 7svh, 90px) clamp(22px, 4svh, 48px);
+  padding-block: clamp(34px, 5.5svh, 76px) clamp(22px, 3.5svh, 46px);
   background: linear-gradient(#f9efe4, var(--demo-paper) 210px);
   scroll-margin-top: 16px;
 }
 
 .demo-media {
-  width: min(96%, 930px);
+  width: min(96%, 930px, max(360px, calc((100svh - 190px) * 16 / 9)));
   margin: 0 auto;
 }
 
@@ -435,24 +437,24 @@
 }
 
 .demo-capabilities {
-  padding-block: clamp(34px, 5.5vw, 76px) clamp(58px, 8vw, 112px);
+  padding-block: var(--demo-section-space) calc(var(--demo-section-space) + 8px);
 }
 
 .demo-section-heading {
-  margin: 0 auto clamp(24px, 3.5vw, 42px);
+  margin: 0 auto var(--demo-heading-gap);
   text-align: center;
 }
 
 .demo-section-heading h2,
 .demo-closing h2 {
-  font-size: clamp(36px, 5vw, 68px);
+  font-size: clamp(34px, min(5vw, 6.2svh), 68px);
   line-height: 1.05;
 }
 
 .demo-section-heading p,
 .demo-closing p {
   max-width: 56ch;
-  margin: 13px auto 0;
+  margin: clamp(10px, 1.5svh, 13px) auto 0;
   color: var(--muted);
   font-size: clamp(16px, 1.4vw, 19px);
   text-wrap: pretty;
@@ -505,18 +507,18 @@
 .demo-capability-panel:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 0.77fr) minmax(0, 1.23fr);
-  min-height: 445px;
+  min-height: clamp(328px, 45svh, 445px);
 }
 
 .demo-capability-copy {
   align-self: center;
-  padding: clamp(24px, 5vw, 66px);
+  padding: clamp(24px, min(4.6vw, 6.1svh), 66px);
 }
 
 .demo-capability-copy h3 {
   margin: 0;
   max-width: 14ch;
-  font-size: clamp(30px, 3.3vw, 50px);
+  font-size: clamp(28px, min(3.3vw, 4.6svh), 50px);
   line-height: 1.06;
   letter-spacing: -0.055em;
   text-wrap: balance;
@@ -534,7 +536,7 @@
   display: grid;
   place-items: center;
   min-width: 0;
-  padding: clamp(14px, 3vw, 42px);
+  padding: clamp(14px, min(3vw, 3.3svh), 42px);
   border-inline-start: 1px solid var(--demo-line);
   background: radial-gradient(ellipse at 72% 25%, #f8e5d9 0%, transparent 72%),
     #f2e8de;
@@ -742,7 +744,7 @@
 }
 
 .demo-workspace {
-  padding-block: clamp(54px, 8vw, 105px);
+  padding-block: var(--demo-section-space);
   border-block: 1px solid var(--demo-line);
   background: #f3ebe1;
 }
@@ -752,13 +754,14 @@
 }
 
 .demo-workspace-placeholder {
-  min-height: 465px;
+  min-height: clamp(320px, 48svh, 465px);
   border-radius: 18px;
   background: #f9f3eb;
 }
 
 .demo-closing {
-  padding-block: clamp(62px, 9vw, 124px) clamp(54px, 8vw, 108px);
+  padding-block: clamp(48px, min(9vw, 9svh), 124px)
+    clamp(42px, min(8vw, 8svh), 108px);
   background: radial-gradient(ellipse at 50% 115%, #4c3127, transparent 68%),
     var(--demo-dark);
   color: #fff7ed;
@@ -774,7 +777,7 @@
 }
 
 .demo-closing .demo-cta {
-  margin-top: 24px;
+  margin-top: clamp(18px, 2.6svh, 24px);
   background: var(--demo-peach);
   color: #382019;
 }
@@ -792,7 +795,7 @@
 }
 
 .demo-footer {
-  min-height: 78px;
+  min-height: clamp(60px, 8svh, 78px);
 }
 
 .demo-footer .demo-wordmark {
@@ -835,13 +838,17 @@
 }
 
 @media (max-width: 780px) {
+  .demo-hero-inner {
+    min-height: auto;
+  }
+
   .demo-intro h1 {
     font-size: clamp(31px, 9.6vw, 61px);
   }
 
   .demo-capability-panel:not([hidden]) {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(168px, auto) minmax(380px, auto);
+    min-height: 0;
   }
 
   .demo-capability-copy {
@@ -909,10 +916,6 @@
     font-size: 11px;
   }
 
-  .demo-capability-panel:not([hidden]) {
-    grid-template-rows: minmax(188px, auto) minmax(396px, auto);
-  }
-
   .demo-capability-copy {
     padding: 15px 16px;
   }
@@ -942,10 +945,6 @@
   .demo-preview-event .badge {
     display: none;
   }
-
-  .demo-workspace-placeholder {
-    min-height: 670px;
-  }
 }
 
 @media (max-width: 359px) {
@@ -965,8 +964,19 @@
   .demo-header .demo-cta {
     padding-inline: 7px;
   }
+}
 
-  .demo-capability-panel:not([hidden]) {
-    grid-template-rows: minmax(215px, auto) minmax(413px, auto);
+@media (min-width: 781px) and (max-height: 900px) {
+  .assistly-demo {
+    --demo-header-height: 60px;
+  }
+
+  .demo-hero-inner {
+    gap: clamp(24px, 4.2svh, 42px);
+    padding-block: clamp(26px, 5.7svh, 56px) clamp(28px, 5.5svh, 52px);
+  }
+
+  .demo-workflow {
+    width: min(100%, clamp(760px, 148svh, 1136px));
   }
 }

@@ -1,5 +1,5 @@
 const demoRoute =
-  /^\/(?:demo|chat|business|services|providers|availability|appointments|customers|conversations|leads|knowledge)(?:\/|$)/;
+  /^\/(?:demo|chat|business|overview|services|providers|availability|appointments|customers|conversations|leads|knowledge)(?:\/|$)/;
 
 export default {
   async fetch(request, env) {

@@ -18,7 +18,7 @@
 }
 
 .demo-app-bar {
-  min-height: 48px;
+  min-height: clamp(40px, 5.6svh, 48px);
   padding: 8px clamp(12px, 2vw, 22px);
   background: #2c2825;
   color: #fff5eb;
@@ -109,7 +109,7 @@
 }
 
 .demo-app-content {
-  padding: clamp(12px, 2.3vw, 26px);
+  padding: clamp(12px, min(2.3vw, 2.7svh), 26px);
   background: #fbf9f6;
 }
 
@@ -138,7 +138,7 @@
   display: grid;
   align-content: start;
   gap: 12px;
-  min-height: 333px;
+  min-height: clamp(245px, 34svh, 333px);
 }
 
 .demo-app .overview-kpi {
@@ -178,8 +178,12 @@
   font-size: 15px;
 }
 
+.demo-app .overview-engagement {
+  min-height: 0;
+}
+
 .demo-app .overview-chart {
-  min-height: 128px;
+  grid-template-rows: clamp(125px, 21svh, 224px) 20px;
 }
 
 .demo-app .overview-chart-legend {
@@ -187,6 +191,7 @@
 }
 
 .demo-app .overview-activity-list {
+  max-height: none;
   margin-top: 10px;
 }
 
@@ -311,10 +316,6 @@
   .demo-app .overview-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .demo-app-view {
-    min-height: 423px;
-  }
 }
 
 @media (max-width: 820px) {
@@ -375,6 +376,6 @@
   }
 
   .demo-app-view {
-    min-height: 548px;
+    min-height: 0;
   }
 }
